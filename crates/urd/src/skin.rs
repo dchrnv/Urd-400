@@ -44,13 +44,14 @@ impl Skin {
     }
 }
 
-fn place() -> Option<PathBuf> {
+/// Где лежат настройки программы
+pub fn place(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::home_dir().map(|h| h.join(".config")))?;
-    Some(base.join("urd-400").join("skin"))
+    Some(base.join("urd-400").join(name))
 }
 /// Шкурка с прошлого раза
-pub fn last() -> usize { place().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| SKINS.iter().position(|k| k.id == s.trim())).unwrap_or(0) }
-pub fn remember(i: usize) { if let Some(p) = place() { let _ = p.parent().map(std::fs::create_dir_all); let _ = std::fs::write(p, SKINS[i].id); } }
+pub fn last() -> usize { place("skin").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| SKINS.iter().position(|k| k.id == s.trim())).unwrap_or(0) }
+pub fn remember(i: usize) { if let Some(p) = place("skin") { let _ = p.parent().map(std::fs::create_dir_all); let _ = std::fs::write(p, SKINS[i].id); } }
 
 #[cfg(test)]
 mod tests {

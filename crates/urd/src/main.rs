@@ -6,6 +6,7 @@ mod carousel;
 mod crop;
 mod files;
 mod history;
+mod library;
 mod parts;
 mod scope;
 mod skin;

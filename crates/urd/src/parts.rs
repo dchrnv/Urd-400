@@ -45,12 +45,13 @@ pub fn step(ui: &Ui, s: &Skin, at: Pos2, icon: Icon, text: &str, on: bool) -> Re
 
 /// Инструмент верхнего ряда
 #[derive(Clone, Copy, PartialEq)]
-pub enum Tool { Leaf, Crop, Pick, Split, Fit, One, Story, Back, Forth, Open, Save, Done }
+pub enum Tool { Shots, Leaf, Crop, Pick, Split, Fit, One, Story, Back, Forth, Open, Save, Done }
 impl Tool {
     fn draw(self, p: &Painter, o: Pos2, c: Color32) {
         const Z: f32 = 1.12; let k = Stroke::new(1.6, c); let at = |x: f32, y: f32| o + vec2(x, y) * Z; let line = |v: &[(f32, f32)]| { p.add(Shape::line(v.iter().map(|(x, y)| at(*x, *y)).collect(), k)); };
         let arc = |x: f32, y: f32, r: f32, a: f32, b: f32| -> Vec<(f32, f32)> { (0..=16).map(|i| { let t = (a + (b - a) * i as f32 / 16.).to_radians(); (x + r * t.cos(), y + r * t.sin()) }).collect() };
         match self {
+            Tool::Shots => for (x, y) in [(3., 4.), (13.5, 4.), (3., 13.5), (13.5, 13.5)] { line(&[(x, y), (x + 7.5, y), (x + 7.5, y + 6.5), (x, y + 6.5), (x, y)]); },
             Tool::Leaf => { line(&[(7., 4.), (17., 4.), (17., 20.), (7., 20.), (7., 4.)]); line(&[(4.5, 6.5), (1.5, 5.), (1.5, 19.), (4.5, 17.5)]); line(&[(19.5, 6.5), (22.5, 5.), (22.5, 19.), (19.5, 17.5)]); }
             Tool::Crop => { line(&[(6., 1.5), (6., 18.), (22.5, 18.)]); line(&[(1.5, 6.), (18., 6.), (18., 22.5)]); }
             Tool::Pick => { line(&[(3., 21.), (4., 16.5), (12.5, 8.), (16., 11.5), (7.5, 20.), (3., 21.)]); line(&[(11., 6.5), (17.5, 13.)]); line(&[(13.5, 8.), (17.2, 3.7), (18.9, 3.), (20.4, 3.6), (21., 5.1), (20.3, 6.8), (16., 10.5)]); }
