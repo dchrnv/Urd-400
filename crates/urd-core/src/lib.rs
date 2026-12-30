@@ -3,7 +3,9 @@
 
 pub mod depth;
 mod film;
+mod figure;
 mod lens;
+mod net;
 mod paper;
 pub use film::{Crystal, FILMS, Film};
 pub use lens::{LENSES, Lens};
@@ -26,7 +28,7 @@ type Data = [[f32; 4]; 20];
 struct Tex { view: wgpu::TextureView, raw: wgpu::Texture, w: u32, h: u32 }
 
 struct Pipes { linear: wgpu::RenderPipeline, copy: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, high: wgpu::RenderPipeline, film: wgpu::RenderPipeline, grain: wgpu::RenderPipeline, view: wgpu::RenderPipeline,
-    three: wgpu::RenderPipeline, split: wgpu::RenderPipeline, down: wgpu::RenderPipeline, grow: wgpu::RenderPipeline, pack: wgpu::RenderPipeline, far: wgpu::RenderPipeline, near: wgpu::RenderPipeline, join: wgpu::RenderPipeline, over: wgpu::RenderPipeline, glass: wgpu::RenderPipeline }
+    three: wgpu::RenderPipeline, split: wgpu::RenderPipeline, down: wgpu::RenderPipeline, grow: wgpu::RenderPipeline, pack: wgpu::RenderPipeline, far: wgpu::RenderPipeline, near: wgpu::RenderPipeline, join: wgpu::RenderPipeline, over: wgpu::RenderPipeline, cut: wgpu::RenderPipeline, warp: wgpu::RenderPipeline, clean: wgpu::RenderPipeline, glass: wgpu::RenderPipeline }
 
 pub struct Engine { device: wgpu::Device, queue: wgpu::Queue, layout: wgpu::BindGroupLayout, sampler: wgpu::Sampler, pipes: Pipes, blank: Tex }
 
@@ -106,7 +108,7 @@ impl Engine {
             multiview_mask: None, cache: None,
         });
         let pipes = Pipes { linear: pipe(&prep, "linear", WORK), copy: pipe(&prep, "copy", WORK), blur: pipe(&prep, "blur", WORK), high: pipe(&prep, "high", WORK), film: pipe(&film, "film", WORK), grain: pipe(&grain, "grain", ACC), view: pipe(&grain, "view", OUT),
-            three: pipe(&prep, "three", WORK), split: pipe(&lens, "split", WORK), down: pipe(&lens, "down", WORK), grow: pipe(&lens, "grow", WORK), pack: pipe(&lens, "pack", WORK), far: pipe(&lens, "far", WORK), near: pipe(&lens, "near", WORK), join: pipe(&lens, "join", WORK), over: pipe(&lens, "over", WORK), glass: pipe(&lens, "glass", WORK) };
+            three: pipe(&prep, "three", WORK), split: pipe(&lens, "split", WORK), down: pipe(&lens, "down", WORK), grow: pipe(&lens, "grow", WORK), pack: pipe(&lens, "pack", WORK), far: pipe(&lens, "far", WORK), near: pipe(&lens, "near", WORK), join: pipe(&lens, "join", WORK), over: pipe(&lens, "over", WORK), cut: pipe(&lens, "cut", WORK), warp: pipe(&lens, "warp", WORK), clean: pipe(&lens, "clean", WORK), glass: pipe(&lens, "glass", WORK) };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let blank = make(&device, 1, 1, WORK);
         Engine { device, queue, layout, sampler, pipes, blank }
@@ -166,10 +168,12 @@ impl Engine {
     /// Приложить к снимку его карту глубины. Без неё объектив меняет только цвет и края
     pub fn attach(&self, photo: &Photo, d: Arc<depth::Depth>) { let _ = photo.depth.set(d); }
 
-    /// Глубина в красном, силуэт в зелёном, силуэт с запасом в синем
-    fn relief(&self, d: &depth::Depth, zf: f32) -> Tex {
-        let t = self.target(d.w as u32, d.h as u32, F::Rgba8Unorm); let px: Vec<u8> = d.z.iter().zip(d.figure(zf)).flat_map(|(z, m)| [(z * 255.).round() as u8, m[0], m[1], 255]).collect();
-        self.queue.write_texture(t.raw.as_image_copy(), &px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.w * 4), rows_per_image: None }, wgpu::Extent3d { width: t.w, height: t.h, depth_or_array_layers: 1 }); t
+    /// Глубина в красном, силуэт в зелёном, силуэт с запасом в синем. Край проводится заново по снимку в полном размере
+    fn relief(&self, photo: &Photo, d: &depth::Depth, zf: f32) -> Tex {
+        let (m, k) = d.figure(zf); let (w, h) = (d.w as u32, d.h as u32); let (map, lean) = (self.target(w, h, F::Rgba8Unorm), self.target(w, h, WORK));
+        let half: Vec<u16> = k.iter().flatten().map(|v| half(*v)).collect();
+        for (t, bytes, row) in [(&map, m.as_flattened(), w * 4), (&lean, bytemuck::cast_slice(&half), w * 8)] { self.queue.write_texture(t.raw.as_image_copy(), bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }); }
+        let t = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.cut, &t, &[[0.; 4]; 20], &[&photo.srgb, &map, &lean], None, true); t
     }
 
     fn halves(&self, t: &Tex, times: u32) -> Vec<Tex> { let mut v: Vec<Tex> = vec![]; for _ in 0..times { let a = v.last().unwrap_or(t); if a.w.max(a.h) < 3 { break; } let d = self.target(a.w.div_ceil(2), a.h.div_ceil(2), WORK); self.draw(&self.pipes.down, &d, &[[0.; 4]; 20], &[a], None, true); v.push(d); } v }
@@ -180,17 +184,20 @@ impl Engine {
         if let Some(d) = photo.depth.get() {
             let zf = r.focus[2]; let depth = {
                 let mut held = photo.relief.lock().unwrap_or_else(|e| e.into_inner());
-                match &*held { Some((k, t)) if *k == zf.to_bits() => t.clone(), _ => { let t = Arc::new(self.relief(d, zf)); *held = Some((zf.to_bits(), t.clone())); t } }
+                match &*held { Some((k, t)) if *k == zf.to_bits() => t.clone(), _ => { let t = Arc::new(self.relief(photo, d, zf)); *held = Some((zf.to_bits(), t.clone())); t } }
             }; let depth = &*depth; let k = r.mm / 50.; let grown = (1. / k).max(1.); let most = long * 0.062 * l.blur * (l.f / l.stop(r.open)).powf(0.8); let mut p: Data = [[0.; 4]; 20];
             p[0] = [zf, most, k, grown]; p[1] = [r.focus[0], r.focus[1], w as f32, h as f32]; p[2] = [l.cat * (0.25 + 0.75 * r.open), l.rim, l.blades, l.bend]; p[3] = [200., r.open, 0., 0.];
             // фон без предмета: и цвет, и глубина
             let fill = |mode: f32| { let mut q = p; q[4][0] = mode; let base = self.target(w, h, WORK); self.draw(&self.pipes.split, &base, &q, &[&photo.linear, depth], None, true); let mut up = self.halves(&base, 14); up.insert(0, base); let mut full = up.pop().expect("хотя бы один слой");
                 while let Some(fine) = up.pop() { let t = self.target(fine.w, fine.h, WORK); self.draw(&self.pipes.grow, &t, &q, &[&fine, &full], None, true); full = t; } full };
-            let bg = { let (c, z) = (fill(0.), fill(1.)); let t = self.target(w, h, WORK); self.draw(&self.pipes.pack, &t, &p, &[&c, &z], None, true); t };
+            let empty = fill(0.); let bg = { let z = fill(1.); let t = self.target(w, h, WORK); self.draw(&self.pipes.pack, &t, &p, &[&empty, &z], None, true); 
+                if (k - 1.).abs() < 0.002 { t } else { let calm = self.blur(&z, long * 0.05); let far = self.target(w, h, WORK); self.draw(&self.pipes.warp, &far, &p, &[&t, &calm], None, true); far } };
+            // в волосах и на краю к цвету предмета примешан цвет старого фона: он вычитается
+            let own = { let solid = fill(2.); let t = self.target(w, h, WORK); self.draw(&self.pipes.clean, &t, &p, &[&photo.linear, depth, &solid, &empty], None, true); t };
             // большие кружки считаются по уменьшенному снимку: проб хватает, а края у них и так мягкие
             let level = |r: f32| (r / 22.).log2().ceil().clamp(1., 5.) as u32; let n = level(most * zf.max(1. - zf)); let small = self.halves(&bg, n); let small = small.last().unwrap_or(&bg);
             let far = self.target(small.w, small.h, WORK); self.draw(&self.pipes.far, &far, &p, &[small], None, true);
-            let joined = self.target(w, h, WORK); self.draw(&self.pipes.join, &joined, &p, &[&photo.linear, depth, &bg, &far], None, true);
+            let joined = self.target(w, h, WORK); self.draw(&self.pipes.join, &joined, &p, &[&own, depth, &bg, &far], None, true);
             let close = (1. - zf - 0.03).max(0.) * most; shot = Some(if close > 2. && zf < 0.92 {
                 let front = self.target(w, h, WORK); self.draw(&self.pipes.pack, &front, &p, &[&photo.linear, depth], None, true); let small = self.halves(&front, level(close)); let small = small.last().unwrap_or(&front);
                 p[3][2] = close; let near = self.target(small.w, small.h, WORK); self.draw(&self.pipes.near, &near, &p, &[small], None, true); let t = self.target(w, h, WORK); self.draw(&self.pipes.over, &t, &p, &[&joined, &near], None, true); t
@@ -271,3 +278,6 @@ fn make(d: &wgpu::Device, w: u32, h: u32, format: F) -> Tex {
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
     Tex { view: raw.create_view(&Default::default()), raw, w, h }
 }
+
+/// Число в шестнадцати битах, как его ждёт видеокарта
+fn half(v: f32) -> u16 { let b = v.to_bits(); let s = (b >> 16 & 0x8000) as u16; let e = (b >> 23 & 255) as i32 - 112; if e <= 0 { s } else if e > 30 { s | 0x7bff } else { s | (e as u16) << 10 | (b >> 13 & 0x3ff) as u16 } }

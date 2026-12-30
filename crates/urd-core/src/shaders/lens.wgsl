@@ -6,21 +6,29 @@ fn tap4(t: texture_2d<f32>, uv: vec2f) -> vec4f { return textureSampleLevel(t, s
 fn mirror(p: vec2f) -> vec2f { return 1. - abs(1. - abs(p)); }
 fn circle(z: f32, uv: vec2f) -> f32 { let e = (uv - .5) * 2.; return max(abs(z - U.p[0].x) - .03, 0.) * U.p[0].y * (1. + U.p[2].w * dot(e, e) * .5); }
 
-// фон отдельно от предмета. p4.x: 0 цвет, 1 глубина
+// t0 снимок, t1 карта, t2 как край выражается через цвет
+@fragment fn cut(v: V) -> @location(0) vec4f { let m = tap(t1, v.uv); let k = tap4(t2, v.uv); return vec4f(m.r, select(clamp(dot(k.rgb, tap(t0, v.uv)) + k.a, 0., 1.), 0., m.b < .01), m.b, 1.); }
+
+// фон отдельно от предмета. p4.x: 0 цвет, 1 глубина, 2 наоборот: только сам предмет, без края
 @fragment fn split(v: V) -> @location(0) vec4f {
-  let z = tap(t1, v.uv); let a = 1. - smoothstep(.0, .5, z.b);
+  let z = tap(t1, v.uv); if (U.p[4].x > 1.5) { let s = smoothstep(.9, 1., z.g); return vec4f(tap(t0, v.uv) * s, s); }
+  let a = 1. - smoothstep(.0, .5, z.b);
   return vec4f(select(tap(t0, v.uv), vec3f(min(z.r, U.p[0].x)), U.p[4].x > .5) * a, a);
 }
 @fragment fn down(v: V) -> @location(0) vec4f { return tap4(t0, v.uv); }
-// пустота за предметом зарастает тем, что вокруг неё
-@fragment fn grow(v: V) -> @location(0) vec4f { let f = tap4(t0, v.uv); let c = tap4(t1, v.uv); return vec4f(f.rgb + (1. - f.a) * c.rgb / max(c.a, 1e-4), 1.); }
+// пустота за предметом зарастает тем, что вокруг неё, и ближнее важнее дальнего
+@fragment fn grow(v: V) -> @location(0) vec4f { let f = tap4(t0, v.uv); let c = tap4(t1, v.uv); let a = min(f.a * 8., 1.); return vec4f(f.rgb / max(f.a, 1e-4) * a + (1. - a) * c.rgb / max(c.a, 1e-4), 1.); }
+// t0 снимок, t1 карта, t2 предмет, продолженный за свой край, t3 фон, продолженный под предмет
+@fragment fn clean(v: V) -> @location(0) vec4f {
+  let a = tap(t1, v.uv).g; let c = tap(t0, v.uv); let f = tap(t2, v.uv); return vec4f(max(mix(f + a * (c - a * f - (1. - a) * tap(t3, v.uv)), c, step(.995, a)), vec3f(0.)), 1.);
+}
 @fragment fn pack(v: V) -> @location(0) vec4f { return vec4f(tap(t0, v.uv), tap(t1, v.uv).r); }
 
-// где на снимке лежит то, что новый объектив покажет в точке uv: дальнее растёт сильнее ближнего
-fn back(t: texture_2d<f32>, uv: vec2f) -> vec2f {
-  let k = U.p[0].z; let c = U.p[1].xy; if (abs(k - 1.) < .002) { return uv; } var p = uv;
-  for (var i = 0; i < 7; i++) { let rho = clamp(tap4(t, mirror(p)).a / max(U.p[0].x, .05), 0., 1.); p = c + (uv - c) / (k / (k * rho + 1. - rho) * max(1., 1. / k)); }
-  return mirror(p);
+// новый объектив: дальнее растёт сильнее ближнего. t0 фон, t1 его глубина, сглаженная, чтобы картинка тянулась, а не рвалась
+@fragment fn warp(v: V) -> @location(0) vec4f {
+  let k = U.p[0].z; let c = U.p[1].xy; var p = v.uv;
+  for (var i = 0; i < 9; i++) { let rho = clamp(tap(t1, mirror(p)).r / max(U.p[0].x, .05), 0., 1.); p = mix(p, c + (v.uv - c) / (k / (k * rho + 1. - rho) * max(1., 1. / k)), .8); }
+  let q = mirror(p); return vec4f(max(cubic(t0, q), vec3f(0.)), tap4(t0, q).a);
 }
 fn shape(p: vec2f, r: f32, cen: vec2f) -> f32 {
   let clip = 1. - smoothstep(.94, 1.06, length(p + cen * U.p[2].x * .62));
@@ -32,7 +40,7 @@ fn spot(i: i32, n: f32) -> vec3f { let r = sqrt((f32(i) + .5) / n); let a = f32(
 
 // t0: фон, в альфе его глубина. В ответе альфа: кружок в пикселях
 @fragment fn far(v: V) -> @location(0) vec4f {
-  let c = back(t0, v.uv); let o = tap4(t0, c); let r = circle(o.a, v.uv); if (r < .6) { return vec4f(o.rgb, r); }
+  let c = v.uv; let o = tap4(t0, c); let r = circle(o.a, v.uv); if (r < .6) { return vec4f(o.rgb, r); }
   let n = U.p[3].x; let cen = (v.uv - .5) * 2.; var s = vec3f(0.); var w = 0.;
   for (var i = 0; i < i32(n); i++) {
     let q = spot(i, n); let t = tap4(t0, mirror(c + q.xy * r / U.p[1].zw)); let g = shape(q.xy, q.z, cen) * max(step(t.a, o.a + .03), clamp(circle(t.a, v.uv) - q.z * r + 1., 0., 1.));
@@ -45,14 +53,14 @@ fn spot(i: i32, n: f32) -> vec3f { let r = sqrt((f32(i) + .5) / n); let a = f32(
   let c = U.p[1].xy + (v.uv - U.p[1].xy) / U.p[0].w; let m = U.p[3].z; let n = U.p[3].x; let cen = (v.uv - .5) * 2.; var s = vec4f(0.);
   for (var i = 0; i < i32(n); i++) {
     let q = spot(i, n); let t = tap4(t0, c + q.xy * m / U.p[1].zw); if (t.a < U.p[0].x + .05) { continue; } let r = circle(t.a, v.uv);
-    let g = clamp(r - q.z * m + 1., 0., 1.) * smoothstep(1.5, 4., r) * shape(q.xy * m / max(r, 1.), min(q.z * m / max(r, 1.), 1.), cen) * m * m / (max(r * r, 1.) * n); s += vec4f(t.rgb, 1.) * g;
+    let g = clamp(r - q.z * m + 1., 0., 1.) * smoothstep(1.5, 4., r) * shape(q.xy * m / max(r, 1.), min(q.z * m / max(r, 1.), 1.), cen) * min(m * m / max(r * r, 1.), 9.) / n; s += vec4f(t.rgb, 1.) * g;
   }
   return s / max(1., s.a);
 }
 // t0 снимок, t1 глубина, t2 фон с глубиной, t3 размытый фон
 @fragment fn join(v: V) -> @location(0) vec4f {
   let c = U.p[1].xy + (v.uv - U.p[1].xy) / U.p[0].w; let a = tap(t1, c).g;
-  let f = tap4(t3, v.uv); let b = mix(cubic(t2, back(t2, v.uv)), f.rgb, smoothstep(.7, 2.4, f.a)); return vec4f(max(mix(b, cubic(t0, c), a), vec3f(0.)), 1.);
+  let f = tap4(t3, v.uv); let b = mix(tap(t2, v.uv), f.rgb, smoothstep(.7, 2.4, f.a)); return vec4f(max(mix(b, cubic(t0, c), a), vec3f(0.)), 1.);
 }
 @fragment fn over(v: V) -> @location(0) vec4f { let n = tap4(t1, v.uv); return vec4f(tap(t0, v.uv) * (1. - n.a) + n.rgb, 1.); }
 

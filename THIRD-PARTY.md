@@ -240,3 +240,5 @@
 ## Модель глубины
 
 - MiDaS v2.1 small, Intel ISL, лицензия [MIT](crates/urd-core/data/LICENSE-MiDaS.txt), https://github.com/isl-org/MiDaS. Веса в `crates/urd-core/data/depth.bin`, приведены к одному байту на число; выполняющий их код свой.
+- MODNet, Zhanghan Ke и др., лицензия [Apache 2.0](crates/urd-core/data/LICENSE-MODNet.txt), https://github.com/ZHKKKe/MODNet. Граница человека. Веса в `crates/urd-core/data/matte.bin`, изменены: приведены к одному байту на число, часть слоёв сложена.
+- MediaPipe Selfie Segmentation, Google, лицензия [Apache 2.0](crates/urd-core/data/LICENSE-MediaPipe.txt), https://github.com/google-ai-edge/mediapipe. Есть ли на снимке человек. Веса в `crates/urd-core/data/person.bin`, изменены: приведены к одному байту на число.

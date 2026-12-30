@@ -2,75 +2,15 @@
 //! Сеть MiDaS v2.1 small (Intel ISL, лицензия MIT): `data/depth.net` её строение, `data/depth.bin` веса по байту на число. Здесь то, что её выполняет.
 //! Карта сети мала и размыта, поэтому края уточняются по самому снимку: управляемый фильтр (He, Sun, Tang, 2010), реализация своя.
 
+use crate::{figure, net::{Net, T, stretch}};
 use image::RgbaImage;
-use std::collections::HashMap;
 
 const SIDE: usize = 256;
-static NET: &str = include_str!("../data/depth.net");
-static WEIGHTS: &[u8] = include_bytes!("../data/depth.bin");
+static DEPTH: Net = Net { ops: include_str!("../data/depth.net"), weights: include_bytes!("../data/depth.bin") };
 
 /// Глубина снимка: 1 совсем близко, 0 далеко
-pub struct Depth { pub w: usize, pub h: usize, pub z: Vec<f32>, rgb: [Vec<f32>; 3] }
-
-struct T { c: usize, h: usize, w: usize, d: Vec<f32> }
-
-fn f32_at(i: usize) -> f32 { f32::from_le_bytes(WEIGHTS[i * 4..i * 4 + 4].try_into().expect("четыре байта")) }
-
-fn conv(a: &T, out: usize, per: usize, k: usize, own: bool, st: usize, pad: usize, off: usize) -> T {
-    let (h, w) = ((a.h + 2 * pad - k) / st + 1, (a.w + 2 * pad - k) / st + 1); let n = h * w; let mut d = vec![0f32; out * n]; let (first, each) = (off / 4, per * k * k); let raw = off + out * 8;
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(out); let part = out.div_ceil(threads);
-    std::thread::scope(|s| for (t, chunk) in d.chunks_mut(part * n).enumerate() { s.spawn(move || for (q, plane) in chunk.chunks_mut(n).enumerate() {
-        let o = t * part + q; let scale = f32_at(first + o); plane.fill(f32_at(first + out + o));
-        for c in 0..per {
-            let src = &a.d[(if own { o } else { c }) * a.h * a.w..][..a.h * a.w];
-            for ky in 0..k { for kx in 0..k {
-                let v = WEIGHTS[raw + o * each + (c * k + ky) * k + kx] as i8 as f32 * scale;
-                for y in 0..h {
-                    let sy = y * st + ky; if sy < pad || sy - pad >= a.h { continue; } let row = &src[(sy - pad) * a.w..][..a.w]; let line = &mut plane[y * w..][..w];
-                    let x0 = if kx < pad { (pad - kx).div_ceil(st) } else { 0 }; let x1 = w.min((a.w + pad - kx - 1) / st + 1); if x0 >= x1 { continue; }
-                    let from = x0 * st + kx - pad;
-                    if st == 1 { for (l, r) in line[x0..x1].iter_mut().zip(&row[from..]) { *l += v * r; } } else { for (l, r) in line[x0..x1].iter_mut().zip(row[from..].iter().step_by(st)) { *l += v * r; } }
-                }
-            } }
-        }
-    }); });
-    T { c: out, h, w, d }
-}
-
-fn pad(a: &T, p: &[usize]) -> T {
-    let (h, w) = (a.h + p[0] + p[2], a.w + p[1] + p[3]); let mut d = vec![0.; a.c * h * w];
-    for c in 0..a.c { for y in 0..a.h { d[(c * h + y + p[0]) * w + p[1]..][..a.w].copy_from_slice(&a.d[(c * a.h + y) * a.w..][..a.w]); } }
-    T { c: a.c, h, w, d }
-}
-
-fn stretch(a: &T, h: usize, w: usize) -> T {
-    let mut d = Vec::with_capacity(a.c * h * w); let (fy, fx) = (a.h as f32 / h as f32, a.w as f32 / w as f32);
-    for c in 0..a.c { for y in 0..h { let ty = y as f32 * fy; let y0 = ty as usize; let ty = ty - y0 as f32; let u = &a.d[(c * a.h + y0) * a.w..][..a.w]; let v = &a.d[(c * a.h + (y0 + 1).min(a.h - 1)) * a.w..][..a.w];
-        for x in 0..w { let tx = x as f32 * fx; let x0 = tx as usize; let tx = tx - x0 as f32; let x1 = (x0 + 1).min(a.w - 1); d.push((u[x0] * (1. - tx) + u[x1] * tx) * (1. - ty) + (v[x0] * (1. - tx) + v[x1] * tx) * ty); } } }
-    T { c: a.c, h, w, d }
-}
-
-fn think(rgb: Vec<f32>) -> Vec<f32> {
-    let ops: Vec<Vec<&str>> = NET.lines().map(|l| l.split(' ').collect()).collect(); let mut last: HashMap<usize, usize> = HashMap::new();
-    let n = |o: &[&str], i: usize| o[i].parse::<usize>().expect("число в описании сети"); let f = |o: &[&str], i: usize| o[i].parse::<f32>().expect("число в описании сети");
-    for (i, o) in ops.iter().enumerate() { last.insert(n(o, 1), i); if o[0] == "a" { last.insert(n(o, 2), i); } }
-    let mut t: HashMap<usize, T> = HashMap::new(); t.insert(0, T { c: 3, h: SIDE, w: SIDE, d: rgb });
-    for (i, o) in ops.iter().enumerate() {
-        let from = n(o, 1); if o[0] == "=" { return t.remove(&from).expect("ответ сети").d; }
-        // последнему, кому нужны эти числа, они отдаются насовсем
-        let take = |t: &mut HashMap<usize, T>| if last[&from] == i { t.remove(&from).expect("слой") } else { let a = &t[&from]; T { c: a.c, h: a.h, w: a.w, d: a.d.clone() } };
-        let (to, r) = match o[0] {
-            "c" => (n(o, 2), conv(&t[&from], n(o, 3), n(o, 4), n(o, 5), o[6] == "1", n(o, 7), n(o, 8), n(o, 9))),
-            "p" => (n(o, 2), pad(&t[&from], &[n(o, 3), n(o, 4), n(o, 5), n(o, 6)])),
-            "r" => (n(o, 2), stretch(&t[&from], n(o, 3), n(o, 4))),
-            "l" => { let mut a = take(&mut t); let (lo, hi) = (f(o, 3), f(o, 4)); a.d.iter_mut().for_each(|v| *v = v.clamp(lo, hi)); (n(o, 2), a) }
-            "a" => { let mut a = take(&mut t); let b = &t[&n(o, 2)]; a.d.iter_mut().zip(&b.d).for_each(|(v, b)| *v += b); (n(o, 3), a) }
-            k => { let mut a = take(&mut t); let one = a.h * a.w; for (c, p) in a.d.chunks_mut(one).enumerate() { let v = f(o, 3 + c); p.iter_mut().for_each(|x| if k == "s" { *x -= v } else { *x /= v }); } (n(o, 2), a) }
-        };
-        t.insert(to, r); t.retain(|k, _| last.get(k).is_some_and(|l| *l > i));
-    }
-    unreachable!("описание сети без ответа")
-}
+/// `man`: доля человека в каждой точке, если на снимке есть люди
+pub struct Depth { pub w: usize, pub h: usize, pub z: Vec<f32>, rgb: [Vec<f32>; 3], man: Option<Vec<f32>> }
 
 /// Среднее по квадрату со стороной 2r+1
 fn mean(a: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
@@ -80,6 +20,10 @@ fn mean(a: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 
 /// Управляемый фильтр по трём цветам: край `z` ставится туда, где край на снимке
 fn guide(z: &[f32], g: &[Vec<f32>; 3], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+    let (a, b) = lean(z, g, w, h, r, eps); (0..w * h).map(|i| (a[0][i] * g[0][i] + a[1][i] * g[1][i] + a[2][i] * g[2][i] + b[i]).clamp(0., 1.)).collect()
+}
+/// Как `z` выражается через цвет в каждой точке: множители трёх цветов и добавка. По ним край можно провести и на снимке большего размера
+fn lean(z: &[f32], g: &[Vec<f32>; 3], w: usize, h: usize, r: usize, eps: f32) -> ([Vec<f32>; 3], Vec<f32>) {
     let mul = |a: &[f32], b: &[f32]| -> Vec<f32> { a.iter().zip(b).map(|(a, b)| a * b).collect() }; let m = |a: &[f32]| mean(a, w, h, r);
     let (mz, mg) = (m(z), [m(&g[0]), m(&g[1]), m(&g[2])]); let gz = [m(&mul(&g[0], z)), m(&mul(&g[1], z)), m(&mul(&g[2], z))];
     let gg = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)].map(|(i, j)| m(&mul(&g[i], &g[j])));
@@ -90,17 +34,26 @@ fn guide(z: &[f32], g: &[Vec<f32>; 3], w: usize, h: usize, r: usize, eps: f32) -
         let v = [d * (x * c[0] + y * c[1] + t * c[2]), d * (y * c[0] + (rr * bb - rb * rb) * c[1] + (rb * rg - rr * gb) * c[2]), d * (t * c[0] + (rb * rg - rr * gb) * c[1] + (rr * gg_ - rg * rg) * c[2])];
         b[i] = mz[i]; for n in 0..3 { a[n][i] = v[n]; b[i] -= v[n] * mg[n][i]; }
     }
-    let (a, b) = ([m(&a[0]), m(&a[1]), m(&a[2])], m(&b)); (0..w * h).map(|i| (a[0][i] * g[0][i] + a[1][i] * g[1][i] + a[2][i] * g[2][i] + b[i]).clamp(0., 1.)).collect()
+    ([m(&a[0]), m(&a[1]), m(&a[2])], m(&b))
 }
 
 pub fn look(img: &RgbaImage) -> Depth {
     let tiny = image::imageops::resize(&image::imageops::thumbnail(img, (img.width()).min(1024), (img.height()).min(1024)), SIDE as u32, SIDE as u32, image::imageops::FilterType::Triangle);
     let mut rgb = vec![0f32; 3 * SIDE * SIDE]; for (i, p) in tiny.pixels().enumerate() { for c in 0..3 { rgb[c * SIDE * SIDE + i] = p[c] as f32 / 255.; } }
-    let mut z = think(rgb); let mut s = z.clone(); s.sort_by(f32::total_cmp); let (lo, hi) = (s[s.len() / 200], s[s.len() - 1 - s.len() / 200]); let k = 1. / (hi - lo).max(1e-6); z.iter_mut().for_each(|v| *v = ((*v - lo) * k).clamp(0., 1.));
+    let mut z = DEPTH.run(T { c: 3, h: SIDE, w: SIDE, d: rgb }).d; let mut s = z.clone(); s.sort_by(f32::total_cmp); let (lo, hi) = (s[s.len() / 200], s[s.len() - 1 - s.len() / 200]); let k = 1. / (hi - lo).max(1e-6); z.iter_mut().for_each(|v| *v = ((*v - lo) * k).clamp(0., 1.));
     let scale = (1024. / img.width().max(img.height()) as f32).min(1.); let (w, h) = (((img.width() as f32 * scale) as usize).max(8), ((img.height() as f32 * scale) as usize).max(8));
     let small = image::imageops::thumbnail(img, w as u32, h as u32); let rgb = [0, 1, 2].map(|c| small.pixels().map(|p| p[c] as f32 / 255.).collect::<Vec<f32>>());
     // сеть отвечает в квадрате, снимок редко квадратный
-    let z = stretch(&T { c: 1, h: SIDE, w: SIDE, d: z }, h, w).d; let z = guide(&z, &rgb, w, h, (w.max(h) / 60).max(2), 6e-3); Depth { w, h, z, rgb }
+    let z = stretch(&T { c: 1, h: SIDE, w: SIDE, d: z }, h, w).d; let mut z = guide(&z, &rgb, w, h, (w.max(h) / 60).max(2), 6e-3);
+    let man = figure::people(img).map(|m| stretch(&m, h, w).d);
+    // у края человека глубина не плавная: точка либо на нём, либо за ним
+    if let Some(m) = &man {
+        // сеть глубины размывает фигуру наружу, поэтому глубина фона берётся в стороне от неё
+        let long = w.max(h); let share = |q: &[f32], r: usize| { let zq: Vec<f32> = q.iter().zip(&z).map(|(q, z)| q * z).collect(); (mean(&zq, w, h, r), mean(q, w, h, r)) }; let near = mean(m, w, h, (long / 45).max(2));
+        let on = share(&m.iter().map(|m| m.powi(4)).collect::<Vec<_>>(), (long / 40).max(2)); let away: Vec<f32> = near.iter().map(|n| if *n < 0.01 { 1. } else { 0. }).collect(); let off = share(&away, (long / 14).max(4));
+        for i in 0..w * h { if near[i] < 0.01 { continue; } let own = if on.1[i] > 0.02 { on.0[i] / on.1[i] } else { z[i] }; let own = if m[i] > 0.98 { z[i] } else { own }; let back = if off.1[i] > 0.005 { off.0[i] / off.1[i] } else { z[i].min(own) }; z[i] = back * (1. - m[i]) + own * m[i]; }
+    }
+    Depth { w, h, z, rgb, man }
 }
 
 impl Depth {
@@ -108,11 +61,10 @@ impl Depth {
     pub fn cover(&self, a: usize, b: usize, top: f32) -> Depth {
         let k = (a as f32 / self.w as f32).max(b as f32 / self.h as f32); let (dx, dy) = ((self.w as f32 * k - a as f32) / 2., (self.h as f32 * k - b as f32) * top);
         let at = |v: &[f32]| (0..a * b).map(|i| { let (x, y) = (((i % a) as f32 + 0.5 + dx) / k, ((i / a) as f32 + 0.5 + dy) / k); v[(y as usize).min(self.h - 1) * self.w + (x as usize).min(self.w - 1)] }).collect::<Vec<f32>>();
-        Depth { w: a, h: b, z: at(&self.z), rgb: [at(&self.rgb[0]), at(&self.rgb[1]), at(&self.rgb[2])] }
+        Depth { w: a, h: b, z: at(&self.z), rgb: [at(&self.rgb[0]), at(&self.rgb[1]), at(&self.rgb[2])], man: self.man.as_deref().map(at) }
     }
-    /// Силуэт того, на что навели. Граница ищется там, где на снимке меньше всего промежуточной глубины, а край уточняется по цвету.
-    /// Возвращает пары: доля предмета в точке и тот же силуэт с запасом наружу
-    pub fn figure(&self, zf: f32) -> Vec<[u8; 2]> {
+    /// Силуэт предмета по одной глубине. Граница ищется там, где на снимке меньше всего промежуточной глубины, а край уточняется по цвету.
+    fn thing(&self, zf: f32) -> Vec<f32> {
         const N: usize = 48; let (w, h) = (self.w, self.h);
         // для каждого порога: насколько круто обрывается глубина вдоль его границы
         let (mut steep, mut count) = ([0f32; N], [0f32; N]);
@@ -122,12 +74,43 @@ impl Depth {
         let (lo, hi) = (((zf * 0.22).max(0.03) * N as f32).ceil() as usize, ((zf - 0.10).max(0.04) * N as f32) as usize);
         let cut = (lo.min(hi)..=hi).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(hi) as f32 / N as f32;
         let r = (w.max(h) / 64).max(2); let hard: Vec<f32> = self.z.iter().map(|z| if *z > cut { 1. } else { 0. }).collect(); let edge = guide(&hard, &self.rgb, w, h, r, 2e-5);
-        let edge: Vec<f32> = edge.iter().zip(mean(&hard, w, h, r)).map(|(e, m)| if m < 0.02 { 0. } else if m > 0.98 { 1. } else { ((e - 0.12) / 0.70).clamp(0., 1.) }).collect();
-        let all: Vec<f32> = edge.iter().zip(&hard).map(|(e, h)| e.max(*h)).collect(); let wide = mean(&all, w, h, r); edge.iter().zip(wide).map(|(e, m)| [(e * 255.) as u8, ((m * 25.).min(1.) * 255.) as u8]).collect()
+        edge.iter().zip(mean(&hard, w, h, r)).map(|(e, m)| if m < 0.02 { 0. } else if m > 0.98 { 1. } else { ((e - 0.12) / 0.70).clamp(0., 1.) }).collect()
+    }
+    /// Силуэт того, на что навели: люди по своей сети, всё остальное по глубине.
+    /// Возвращает тройки (глубина; доля предмета; он же с запасом наружу) и то, как край выражается через цвет
+    pub fn figure(&self, zf: f32) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
+        let (w, h) = (self.w, self.h); let people = self.people(zf); let known = people.is_some(); let front = self.crowd_at(|z| z - zf >= 0.25); let mut a = people.unwrap_or_else(|| if front.is_some() { vec![0.; w * h] } else { self.thing(zf) }); let long = w.max(h);
+        // кто ближе резкости, из картинки вынимается: размытым он ляжет поверх
+        if let Some(f) = &front { a.iter_mut().zip(mean(f, w, h, (long / 100).max(2))).for_each(|(a, f)| if f > 0.002 { *a = 0. }); }
+        let r = (long / if known { 220 } else { 64 }).max(2); let gone: Vec<f32> = match &front { Some(f) => a.iter().zip(f).map(|(a, f)| a.max(*f)).collect(), None => a.clone() }; let wide = mean(&gone, w, h, r); let (k, b) = lean(&a, &self.rgb, w, h, (long / 200).max(2), 1e-4);
+        // у размытого человека переходной глубины нет: точка либо его, либо фона
+        let mut z = self.z.clone(); if let Some(f) = &front { let r = (long / 100).max(2); let part = |k: &dyn Fn(f32) -> f32| { let q: Vec<f32> = f.iter().map(|f| k(*f)).collect(); (mean(&q.iter().zip(&self.z).map(|(q, z)| q * z).collect::<Vec<_>>(), w, h, r), mean(&q, w, h, r)) }; let (on, off) = (part(&|f| if f > 0.95 { 1. } else { 0. }), part(&|f| if f < 0.02 { 1. } else { 0. }));
+            for i in 0..w * h { if f[i] < 0.02 || f[i] > 0.95 { continue; } let n = if f[i] > 0.5 { &on } else { &off }; if n.1[i] > 1e-3 { z[i] = n.0[i] / n.1[i]; } } }
+        // человек резок весь: рука и камера в руке не расплываются
+        (a.iter().zip(wide).zip(&z).map(|((e, m), z)| [((if known { z + (zf - z) * e } else { *z }) * 255.).round() as u8, (e * 255.).round() as u8, ((m * if known { 12. } else { 25. }).min(1.) * 255.) as u8, 255]).collect(), (0..w * h).map(|i| [k[0][i], k[1][i], k[2][i], b[i]]).collect())
+    }
+    /// Отдельные фигуры: их точки
+    fn crowd(&self) -> Vec<Vec<usize>> {
+        let Some(m) = &self.man else { return vec![] }; let (w, h) = (self.w, self.h); let mut seen = vec![false; w * h]; let mut all = vec![];
+        for s in 0..w * h { if seen[s] || m[s] < 0.5 { continue; } let (mut one, mut i) = (vec![s], 0); seen[s] = true;
+            while i < one.len() { let p = one[i]; i += 1; let (x, y) = (p % w, p / w); for (ok, q) in [(x > 0, p.wrapping_sub(1)), (x + 1 < w, p + 1), (y > 0, p.wrapping_sub(w)), (y + 1 < h, p + w)] { if ok && !seen[q] && m[q] >= 0.5 { seen[q] = true; one.push(q); } } }
+            if one.len() > w * h / 400 { all.push(one); } }
+        all.sort_by_key(|o| std::cmp::Reverse(o.len())); all
+    }
+    fn typical(&self, one: &[usize]) -> f32 { let mut v: Vec<f32> = one.iter().step_by(1 + one.len() / 5000).map(|p| self.z[*p]).collect(); v.sort_by(f32::total_cmp); v[v.len() / 2] }
+    /// Люди, на которых навели; кто заметно ближе или дальше, не в счёт
+    fn people(&self, zf: f32) -> Option<Vec<f32>> { self.crowd_at(|z| (z - zf).abs() < 0.25) }
+    /// Доля человека, но только у фигур с подходящей глубиной
+    fn crowd_at(&self, fits: impl Fn(f32) -> bool) -> Option<Vec<f32>> {
+        let (w, h) = (self.w, self.h); let (these, other): (Vec<_>, Vec<_>) = self.crowd().into_iter().partition(|o| fits(self.typical(o))); if these.is_empty() { return None; } let m = self.man.as_ref()?;
+        let mark = |v: &[Vec<usize>]| { let mut a = vec![0f32; w * h]; for p in v.iter().flatten() { a[*p] = 1.; } mean(&a, w, h, (w.max(h) / 60).max(2)) }; let (yes, no) = (mark(&these), mark(&other));
+        Some(m.iter().zip(yes.iter().zip(no)).map(|(m, (y, n))| if *y > n { *m } else { 0. }).collect())
     }
     pub fn at(&self, x: f32, y: f32) -> f32 { let (x, y) = ((x.clamp(0., 1.) * (self.w - 1) as f32) as usize, (y.clamp(0., 1.) * (self.h - 1) as f32) as usize); self.z[y * self.w + x] }
-    /// Куда навести, если не просили: самое близкое из того, что в середине кадра
+    /// Куда навести, если не просили: на человека, а без людей на самое близкое из того, что в середине кадра
     pub fn subject(&self) -> [f32; 3] {
+        // лицо обычно в верхней трети фигуры
+        if let Some(o) = self.crowd().first() { let (mut lo, mut hi) = (self.h, 0); for p in o { lo = lo.min(p / self.w); hi = hi.max(p / self.w); } let y = lo + (hi - lo) / 5; let row: Vec<usize> = o.iter().filter(|p| **p / self.w == y).map(|p| p % self.w).collect(); let x = row.iter().sum::<usize>() / row.len().max(1); return [x as f32 / self.w as f32, y as f32 / self.h as f32, self.typical(o)]; }
         let mut v = vec![]; for y in self.h / 5..self.h * 4 / 5 { for x in self.w / 5..self.w * 4 / 5 { v.push(self.z[y * self.w + x]); } } v.sort_by(f32::total_cmp); let z = v[v.len() * 85 / 100];
         let (mut sx, mut sy, mut n) = (0., 0., 0.); for y in 0..self.h { for x in 0..self.w { if (self.z[y * self.w + x] - z).abs() < 0.12 { sx += x as f64; sy += y as f64; n += 1.; } } }
         if n < 1. { [0.5, 0.5, z] } else { [(sx / n / self.w as f64) as f32, (sy / n / self.h as f64) as f32, z] }
