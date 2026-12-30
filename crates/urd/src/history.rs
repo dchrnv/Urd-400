@@ -1,9 +1,11 @@
 //! Дерево изменений одного снимка. Вернулся назад и пошёл иначе: прежняя ветка остаётся.
 use urd_core::fx::{BLENDS, DIALS, Dial, FORMS, LEAK_FORM, SECTIONS, SEED, Show}; use urd_core::{FILMS, LENSES, Light, PAPERS, Recipe};
 
+#[derive(Clone)]
 pub struct Node { pub recipe: Recipe, pub name: String, kind: &'static str, up: Option<usize>, down: Vec<usize>,
     /// куда ведёт «Вперёд»
     next: Option<usize>, time: f64 }
+#[derive(Clone)]
 pub struct History { pub nodes: Vec<Node>, pub now: usize }
 /// Строка дерева: узел, его дорожка и строка, от которой он отходит
 pub struct Row { pub node: usize, pub lane: usize, pub from: Option<usize> }
@@ -32,6 +34,15 @@ impl History {
     pub fn passed(&self, i: usize) -> bool { let mut c = Some(self.now); while let Some(n) = c { if n == i { return true; } c = self.nodes[n].up; } false }
     /// Наводка и глубина посчитались позже, чем снимок открылся
     pub fn learn(&mut self, focus: [f32; 3], deep: f32) { let d = Recipe::default(); for n in &mut self.nodes { if n.recipe.focus == d.focus { n.recipe.focus = focus; } if n.recipe.deep == d.deep { n.recipe.deep = deep; } } }
+
+    /// Узлы для записи: откуда, куда ведёт «Вперёд», рецепт
+    pub fn links(&self) -> impl Iterator<Item = (Option<usize>, Option<usize>, &Recipe)> { self.nodes.iter().map(|n| (n.up, n.next, &n.recipe)) }
+    /// Дерево из записи. None, если связи в ней не сходятся
+    pub fn link(v: Vec<(Option<usize>, Option<usize>, Recipe)>, now: usize) -> Option<Self> {
+        let mut it = v.iter(); let first = it.next()?; if first.0.is_some() || now >= v.len() { return None; } let mut t = Self::new(first.2);
+        for (i, (up, _, r)) in it.enumerate() { let up = (*up)?; if up > i { return None; } let (kind, name) = tell(&t.nodes[up].recipe, r); t.nodes[up].down.push(i + 1); t.nodes.push(Node { recipe: *r, name, kind, up: Some(up), down: vec![], next: None, time: -9. }); }
+        for (i, (_, next, _)) in v.iter().enumerate() { t.nodes[i].next = next.filter(|n| t.nodes[i].down.contains(n)); } t.now = now; Some(t)
+    }
 
     /// Строки сверху вниз: последняя ветка идёт прямо, прежние отходят вправо
     pub fn rows(&self) -> Vec<Row> {

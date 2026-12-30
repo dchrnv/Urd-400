@@ -1,6 +1,6 @@
 //! Окно: шаги слева, ручки справа, выбор внизу, снимок посередине. Поверхность одна, ничего не лежит поверх снимка.
 use eframe::{egui, egui_wgpu};
-use crate::{carousel::{self, Pose, Reel}, crop::{self, Crop}, files, history::{self, History}, library::{self, Act, Library}, parts::{self, Icon, Tool}, scope, skin::{self, SKINS, Skin}};
+use crate::{carousel::{self, Pose, Reel}, crop::{self, Crop}, files, history::{self, History}, keep::{self, Kept, Mark}, library::{self, Act, Library}, parts::{self, Icon, Tool}, scope, skin::{self, SKINS, Skin}};
 use egui::{Align2, Color32, Key, Pos2, Rect, Sense, TextureId, Vec2, pos2, vec2};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, Sender, channel}}};
 use urd_core::{Cut, Engine, FILMS, FRAME_UM, LENSES, Light, Look, MIRROR, OUT, PAPERS, Photo, Print, Recipe, Scene, Screen, Tone, fx::{self, Fx}, depth::{self, Depth}, wgpu};
@@ -50,6 +50,8 @@ struct App {
     side: usize, wave: bool, scope: Option<(Recipe, bool, bool)>, scope_at: f64, scope_screen: Option<Screen>, scope_map: Option<egui::TextureHandle>, clipped: (bool, bool), warn: bool,
     /// сетка снимков; `stop`: сохранение пачки просили прервать
     lib: Library, stop: Arc<AtomicBool>,
+    /// приметы снимков с правками; что записано об открытом: снимок, узел, сколько узлов, рецепт; `stay`: снимок с прошлого раза открывается, не закрывая сетку; что записано о месте, где остановились, и когда
+    marks: HashMap<PathBuf, Mark>, held: Option<(PathBuf, usize, usize, Recipe, bool)>, stay: bool, left: (String, f64),
 }
 
 pub fn run(first: Option<PathBuf>) -> eframe::Result {
@@ -60,8 +62,9 @@ pub fn run(first: Option<PathBuf>) -> eframe::Result {
         let (back, ctx) = (tx.clone(), cc.egui_ctx.clone());
         std::thread::spawn(move || { for p in queue { let s = files::thumb(&p).map(|i| files::small(&i)); if back.send(News::Small(p, s)).is_err() { break; } ctx.request_repaint(); } });
         let mark = image::load_from_memory(include_bytes!("mark.png"))?.into_rgba8(); let mark = cc.egui_ctx.load_texture("mark", egui::ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR });
-        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: std::array::from_fn(|i| FILMS[i].home()), aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept: HashMap::new(), knew: false, tale: History::new(Recipe::default()), tale_top: true, telling: false, crop: None, picking: false, split: None, sliding: false, open: 0b11_1001, side: 0, wave: false, scope: None, scope_at: 0., scope_screen: None, scope_map: None, clipped: (false, false), warn: false, lib: Library::new(&cc.egui_ctx, files::samples().first().and_then(|p| p.parent()).map(PathBuf::from)), stop: Arc::default() };
-        if let Some(p) = first { app.open(p, &cc.egui_ctx); } else { app.step = Step::Scene; if app.lib.folders.is_empty() { app.show_samples(); } else { app.show_shots(&cc.egui_ctx); } }
+        let (mut kept, mut marks) = (HashMap::new(), HashMap::new()); for (p, k) in keep::all() { marks.insert(p.clone(), k.mark); kept.insert(p, (k.tale, k.ready)); } let edits = marks.iter().map(|(p, m)| (*m, p.clone())).collect();
+        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: std::array::from_fn(|i| FILMS[i].home()), aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept, knew: false, tale: History::new(Recipe::default()), tale_top: true, telling: false, crop: None, picking: false, split: None, sliding: false, open: 0b11_1001, side: 0, wave: false, scope: None, scope_at: 0., scope_screen: None, scope_map: None, clipped: (false, false), warn: false, lib: Library::new(&cc.egui_ctx, files::samples().first().and_then(|p| p.parent()).map(PathBuf::from), edits), stop: Arc::default(), marks, held: None, stay: false, left: (String::new(), 0.) };
+        let (last, grid) = app.resume(); if let Some(p) = first { app.step = Step::Scene; app.open(p, &cc.egui_ctx); } else if let Some(p) = last { app.word = OPENING.into(); app.stay = grid; if grid { app.show_shots(&cc.egui_ctx); } app.open(p, &cc.egui_ctx); } else { app.step = Step::Scene; if app.lib.folders.is_empty() { app.show_samples(); } else { app.show_shots(&cc.egui_ctx); } }
         Ok(Box::new(app))
     }))
 }
@@ -108,10 +111,10 @@ impl App {
             News::Opened(p, Ok((img, small))) => {
                 if self.photo.is_some() { let seen = self.knew || self.photo.as_ref().is_some_and(|p| p.depth().is_some()); let tale = std::mem::replace(&mut self.tale, History::new(Recipe::default())); self.kept.insert(self.path.clone(), (tale, seen)); }
                 (self.tale, self.knew) = self.kept.remove(&p).unwrap_or_else(|| (History::new(Recipe::default()), false)); self.wear();
-                self.photo = Some(Arc::new(self.engine.load(&img, VIEW))); self.tiny = Some(self.engine.load(&small, VIEW)); self.lit = None; self.tried = None; self.mid = None; self.dealt = None; self.reel = None; self.crop = None; self.picking = false; self.scope = None; self.fit = true; self.word.clear(); self.lib.on = false;
+                self.photo = Some(Arc::new(self.engine.load(&img, VIEW))); self.tiny = Some(self.engine.load(&small, VIEW)); self.lit = None; self.tried = None; self.mid = None; self.dealt = None; self.reel = None; self.crop = None; self.picking = false; self.scope = None; self.fit = true; self.word.clear(); let stay = std::mem::take(&mut self.stay) && self.lib.on; self.lib.on = false;
                 let full = Arc::new(img); self.full = Some(full.clone()); let (tx, wake, q) = (self.tx.clone(), ctx.clone(), p.clone()); std::thread::spawn(move || { let d = Arc::new(depth::look(&full)); let _ = tx.send(News::Deep(q, d)); wake.request_repaint(); });
                 if !self.shelf.contains(&p) { self.shelf = files::beside(&p); self.small.clear(); }
-                self.small.insert(p.clone(), Some(picture_of(ctx, &small))); self.path = p; self.reveal = true;
+                self.small.insert(p.clone(), Some(picture_of(ctx, &small))); self.path = p; self.reveal = true; self.held = Some(self.state()); if stay { self.show_shots(ctx); }
             }
             News::Deep(p, d) => if p == self.path && let (Some(photo), Some(tiny)) = (&self.photo, &self.tiny) { if !self.knew { self.recipe.focus = d.subject(); self.recipe.deep = d.scene; self.tale.learn(d.subject(), d.scene); } self.engine.attach(tiny, Arc::new(d.cover(files::SMALL.0 as usize, files::SMALL.1 as usize, files::TOP))); if let Some(m) = &self.mid { self.engine.attach(m, d.clone()); } self.engine.attach(photo, d); }
             News::Opened(_, Err(e)) => self.word = e,
@@ -208,6 +211,29 @@ impl App {
         if hit(Key::Escape) { self.leave(ctx); } else if hit(Key::Enter) || hit(Key::C) { self.take(ctx); }
     }
 
+    // ---- память между запусками
+    fn state(&self) -> (PathBuf, usize, usize, Recipe, bool) { (self.path.clone(), self.tale.now, self.tale.nodes.len(), *self.tale.recipe(), self.knew || self.photo.as_ref().is_some_and(|p| p.depth().is_some())) }
+    /// Записывает историю открытого снимка, если в ней что-то новое
+    fn hold(&mut self) {
+        if self.photo.is_none() { return; } let s = self.state(); if self.held.as_ref() == Some(&s) { return; } let ready = s.4; self.held = Some(s); if self.tale.nodes.len() < 2 { return; }
+        let p = self.path.clone(); if let Some(m) = self.mark_of(&p) && !keep::put(&p, &Kept { tale: self.tale.clone(), ready, mark: m }) { self.word = "Правки не записались: проверь место на диске".into(); }
+    }
+    fn mark_of(&mut self, p: &Path) -> Option<Mark> { if let Some(m) = self.marks.get(p) { return Some(*m); } let m = keep::mark(p)?; self.marks.insert(p.to_path_buf(), m); Some(m) }
+    fn write_down(&mut self, p: &Path) { let Some(m) = self.mark_of(p) else { return }; if let Some((t, ready)) = self.kept.get(p) { keep::put(p, &Kept { tale: t.clone(), ready: *ready, mark: m }); } }
+    /// Правки снимка, который переложили, идут за ним
+    fn follow(&mut self) {
+        for (old, new) in std::mem::take(&mut self.lib.moved) { if new == self.path && self.photo.is_some() || self.kept.contains_key(&new) { continue; } let Some(k) = self.kept.get(&old).cloned() else { continue }; self.kept.insert(new.clone(), k); self.write_down(&new); if self.lib.on { self.tale_edits(); } }
+    }
+    /// Где остановились: снимок, шаг и сетка
+    fn leave_mark(&mut self, now: f64, wake: Option<&egui::Context>) {
+        if self.stay || self.word == OPENING { return; } let step = STEPS.iter().position(|s| s.0 == self.step).unwrap_or(0);
+        let s = format!("photo={}\nstep={step}\ngrid={}\nwave={}\n{}", if self.photo.is_some() { keep::plain(&self.path).unwrap_or("") } else { "" }, self.lib.on as u8, self.wave as u8, self.lib.session()); if s == self.left.0 { return; }
+        if let Some(ctx) = wake && now - self.left.1 < 1. { ctx.request_repaint_after(std::time::Duration::from_secs(1)); return; } keep::store("session", s.clone()); self.left = (s, now);
+    }
+    fn resume(&mut self) -> (Option<PathBuf>, bool) {
+        let (mut photo, mut grid) = (None, false); for l in keep::lines("session") { let Some((k, v)) = l.split_once('=') else { continue }; match k { "photo" => photo = Some(PathBuf::from(v)).filter(|p| p.is_file()), "step" => self.step = STEPS.get(v.parse::<usize>().unwrap_or(0)).map_or(Step::Scene, |s| s.0), "grid" => grid = v == "1", "wave" => self.wave = v == "1", _ => self.lib.resume(k, v) } } (photo, grid)
+    }
+
     // ---- снимки
     fn show_shots(&mut self, ctx: &egui::Context) { self.reel = None; self.telling = false; self.picking = false; self.split = None; self.word.clear(); self.tale_edits(); self.lib.enter(ctx, &self.path); }
     /// Какие снимки с правками и какими они стали
@@ -217,10 +243,10 @@ impl App {
     }
     fn act(&mut self, a: Act, ctx: &egui::Context) {
         match a {
-            Act::Open(p) => { self.lib.on = false; self.step = Step::Scene; self.reveal = true; self.shelf = self.lib.paths(); if p != self.path { if self.photo.is_none() { self.word = OPENING.into(); } self.open(p, ctx); } }
+            Act::Open(p) => { self.stay = false; self.lib.on = false; self.step = Step::Scene; self.reveal = true; self.shelf = self.lib.paths(); if p != self.path { if self.photo.is_none() { self.word = OPENING.into(); } self.open(p, ctx); } }
             Act::Add => { let (tx, ctx) = (self.tx.clone(), ctx.clone()); std::thread::spawn(move || { let _ = tx.send(rfd::FileDialog::new().set_title("Папка со снимками").pick_folder().map_or(News::Nothing, News::Folder)); ctx.request_repaint(); }); }
             // кадр, наводка и глубина у каждого снимка свои
-            Act::Same(who) => { let now = ctx.input(|i| i.time); for p in &who { let (t, _) = self.kept.entry(p.clone()).or_insert_with(|| (History::new(Recipe::default()), false)); let own = *t.recipe(); t.note(&Recipe { cut: own.cut, focus: own.focus, deep: own.deep, ..self.recipe }, now); } self.tale_edits(); self.word = format!("Настройки взяли {}", library::count(who.len())); }
+            Act::Same(who) => { let now = ctx.input(|i| i.time); for p in &who { let (t, _) = self.kept.entry(p.clone()).or_insert_with(|| (History::new(Recipe::default()), false)); let own = *t.recipe(); t.note(&Recipe { cut: own.cut, focus: own.focus, deep: own.deep, ..self.recipe }, now); } for p in &who { self.write_down(p); } self.tale_edits(); self.word = format!("Настройки взяли {}", library::count(who.len())); }
             Act::Save(who) => self.save_many(who, ctx), Act::Stop => self.stop.store(true, Ordering::Relaxed),
         }
     }
@@ -543,7 +569,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone(); self.listen(&ctx); let k = &SKINS[self.skin];
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_file())) { self.open(p, &ctx); }
         if let Some(d) = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_dir())) { if !self.lib.on { self.show_shots(&ctx); } self.lib.add(d, &ctx); }
-        self.lib.listen(&ctx);
+        self.lib.listen(&ctx); self.follow();
         if !self.choosing { self.keys(&ctx); }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(k.field)).show(ui, |ui| {
             let all = ui.max_rect(); if self.alone { self.picture(ui, k, all); return; }
@@ -554,7 +580,8 @@ impl eframe::App for App {
             self.tiles(ui, k, Rect::from_min_max(pos2(left, all.bottom() - 142.), pos2(right, all.bottom() - 10.)));
             self.around(ui, k, all);
         });
-        self.note(&ctx);
+        self.note(&ctx); if self.crop.is_none() && !ctx.input(|i| i.pointer.any_down()) { self.hold(); } self.leave_mark(ctx.input(|i| i.time), Some(&ctx));
         if self.choosing { self.skins(&ctx); }
     }
+    fn on_exit(&mut self) { self.end_crop(true); if self.photo.is_some() { self.tale.note(&self.recipe, f64::MAX); self.hold(); } self.leave_mark(0., None); }
 }

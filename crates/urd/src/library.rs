@@ -1,5 +1,5 @@
 //! Снимки: папки, сетка, звёзды и выбор. Сами файлы не трогает: звёзды и список папок лежат в настройках программы.
-use crate::{files, parts, skin::{self, Skin}};
+use crate::{files, keep::{self, Mark, lines, store}, parts, skin::Skin};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use std::{cmp::Ordering, collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex, mpsc::{Receiver, Sender, channel}}};
 use urd_core::Recipe;
@@ -10,13 +10,13 @@ pub struct Shot { pub path: PathBuf, pub time: i64 }
 pub enum Act { Open(PathBuf), Add, Same(Vec<PathBuf>), Save(Vec<PathBuf>), Stop }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sort { Date, Name, Stars }
-enum News { Found(PathBuf, Vec<Shot>), Thumb(PathBuf, Option<image::RgbaImage>) }
+enum News { Moved(PathBuf, PathBuf), Found(PathBuf, Vec<Shot>), Thumb(PathBuf, Option<image::RgbaImage>) }
 /// Что показать первым: сетка меняет список каждый кадр, поэтому пролистанное не ждёт
 #[derive(Default)]
 struct Queue { want: Vec<PathBuf>, going: HashSet<PathBuf> }
 
 pub struct Library {
-    pub on: bool, pub folders: Vec<PathBuf>, stars: HashMap<PathBuf, u8>, samples: Option<PathBuf>, near: Option<PathBuf>,
+    pub on: bool, pub folders: Vec<PathBuf>, stars: HashMap<PathBuf, u8>, marks: HashMap<PathBuf, Mark>, lost: Arc<Vec<(Mark, PathBuf)>>, pub moved: Vec<(PathBuf, PathBuf)>, samples: Option<PathBuf>, near: Option<PathBuf>,
     /// какая папка открыта; None: все сразу
     place: Option<PathBuf>, found: HashMap<PathBuf, Vec<Shot>>, view: Vec<Shot>, stale: bool,
     least: u8, only_edited: bool, sort: Sort, flip: bool, size: f32,
@@ -26,9 +26,6 @@ pub struct Library {
     pub edited: HashMap<PathBuf, Recipe>, pub looks: HashMap<PathBuf, (Recipe, TextureHandle)>, pub seen: Vec<PathBuf>,
 }
 
-fn lines(name: &str) -> Vec<String> { skin::place(name).and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.lines().map(String::from).collect()).unwrap_or_default() }
-/// Пишет рядом и подменяет, чтобы обрыв на полпути не испортил прежнее
-fn store(name: &str, text: String) { if let Some(p) = skin::place(name) { let _ = p.parent().map(std::fs::create_dir_all); let new = p.with_extension("new"); if std::fs::write(&new, text).is_ok() { let _ = std::fs::rename(new, p); } } }
 fn title(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()) }
 
 /// «снимок 2» раньше, чем «снимок 10»
@@ -57,32 +54,41 @@ fn stars(ui: &egui::Ui, k: &Skin, at: Pos2, id: impl std::hash::Hash + std::fmt:
 }
 
 impl Library {
-    pub fn new(ctx: &egui::Context, samples: Option<PathBuf>) -> Self {
+    /// `edits`: приметы снимков, у которых есть правки
+    pub fn new(ctx: &egui::Context, samples: Option<PathBuf>, edits: Vec<(Mark, PathBuf)>) -> Self {
         let (tx, rx) = channel(); let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         for _ in 0..std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4)) { let (q, tx, ctx) = (queue.clone(), tx.clone(), ctx.clone()); std::thread::spawn(move || loop {
             let p = { let Ok(mut g) = q.0.lock() else { return }; loop { if let Some(p) = g.want.pop() { g.going.insert(p.clone()); break p; } g = match q.1.wait(g) { Ok(g) => g, Err(_) => return }; } };
             if tx.send(News::Thumb(p.clone(), files::thumb(&p))).is_err() { return; } ctx.request_repaint();
         }); }
         std::thread::spawn(files::tidy_thumbs);
-        let stars = lines("stars").iter().filter_map(|l| { let (n, p) = l.split_once('\t')?; Some((PathBuf::from(p), n.parse::<u8>().ok()?.min(5))) }).collect();
-        Self { on: false, folders: lines("folders").into_iter().filter(|l| !l.is_empty()).map(PathBuf::from).collect(), stars, samples, near: None, place: None, found: HashMap::new(), view: vec![], stale: true, least: 0, only_edited: false, sort: Sort::Date, flip: false, size: 165., picked: HashSet::new(), at: None, from: 0, cols: 1, reveal: false, thumbs: HashMap::new(), queue, tx, rx, edited: HashMap::new(), looks: HashMap::new(), seen: vec![] }
+        let (mut stars, mut marks) = (HashMap::new(), HashMap::new()); for l in lines("stars") { let Some((n, p)) = l.split_once('\t') else { continue }; let Ok(n) = n.parse::<u8>() else { continue }; let (m, p) = p.split_once('\t').and_then(|(m, p)| Some((Some(keep::mark_read(m)?), p))).unwrap_or((None, p)); if let Some(m) = m { marks.insert(PathBuf::from(p), m); } stars.insert(PathBuf::from(p), n.min(5)); }
+        let lost = Arc::new(edits.into_iter().chain(marks.iter().map(|(p, m)| (*m, p.clone()))).filter(|(_, p)| !p.exists()).collect());
+        Self { on: false, folders: lines("folders").into_iter().filter(|l| !l.is_empty()).map(PathBuf::from).collect(), stars, marks, lost, moved: vec![], samples, near: None, place: None, found: HashMap::new(), view: vec![], stale: true, least: 0, only_edited: false, sort: Sort::Date, flip: false, size: 165., picked: HashSet::new(), at: None, from: 0, cols: 1, reveal: false, thumbs: HashMap::new(), queue, tx, rx, edited: HashMap::new(), looks: HashMap::new(), seen: vec![] }
     }
 
     /// Открыть сетку: папки читаются заново, вдруг там что-то прибавилось
     pub fn enter(&mut self, ctx: &egui::Context, now: &Path) {
         self.on = true; self.near = now.parent().filter(|d| !d.as_os_str().is_empty() && self.samples.as_deref() != Some(*d) && !self.folders.iter().any(|f| d.starts_with(f))).map(PathBuf::from);
-        let places = self.places(); if self.place.as_ref().is_some_and(|p| !places.contains(p)) || (self.place.is_none() && self.folders.is_empty()) { self.place = self.near.clone().or_else(|| places.first().cloned()); }
+        let places = self.places(); if self.place.as_ref().is_some_and(|p| !places.contains(p)) || (self.place.is_none() && self.folders.is_empty()) { self.place = self.near.clone().or_else(|| places.first().cloned()); } else if self.place.is_none() && self.folders.len() == 1 { self.place = self.folders.first().cloned(); }
         for p in places { self.scan(p, ctx); } self.stale = true; self.sift(); self.at = self.view.iter().position(|s| s.path == now); self.from = self.at.unwrap_or(0); self.reveal = true;
     }
     fn places(&self) -> Vec<PathBuf> { self.folders.iter().chain(&self.near).chain(&self.samples).cloned().collect() }
-    fn scan(&self, dir: PathBuf, ctx: &egui::Context) { let (tx, ctx, deep) = (self.tx.clone(), ctx.clone(), self.folders.contains(&dir)); std::thread::spawn(move || {
+    fn scan(&self, dir: PathBuf, ctx: &egui::Context) { let (tx, ctx, deep, lost) = (self.tx.clone(), ctx.clone(), self.folders.contains(&dir), self.lost.clone()); std::thread::spawn(move || {
         let mut v: Vec<Shot> = files::folder(&dir, if deep { 8 } else { 0 }).into_iter().map(|path| Shot { time: files::changed(&path), path }).collect(); let _ = tx.send(News::Found(dir.clone(), v.clone())); ctx.request_repaint();
-        for s in &mut v { if let Some(t) = files::taken(&s.path) { s.time = t; } } let _ = tx.send(News::Found(dir, v)); ctx.request_repaint();
+        for s in &mut v { if let Some(t) = files::taken(&s.path) { s.time = t; } }
+        // снимок, который знали под другим именем, получает свои правки и звёзды обратно
+        if !lost.is_empty() { for s in &v { let n = std::fs::metadata(&s.path).map_or(0, |m| m.len()); if lost.iter().any(|l| l.0.0 == n) && let Some(m) = keep::mark(&s.path) { for l in lost.iter().filter(|l| l.0 == m) { let _ = tx.send(News::Moved(l.1.clone(), s.path.clone())); } } } }
+        let _ = tx.send(News::Found(dir, v)); ctx.request_repaint();
     }); }
     pub fn add(&mut self, dir: PathBuf, ctx: &egui::Context) { if !self.folders.contains(&dir) { self.folders.push(dir.clone()); self.keep_folders(); } if self.near.as_ref().is_some_and(|n| n.starts_with(&dir)) { self.near = None; } self.scan(dir.clone(), ctx); self.go(Some(dir)); self.on = true; }
     fn keep_folders(&self) { store("folders", self.folders.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains('\n')).fold(String::new(), |s, p| s + p + "\n")); }
     fn go(&mut self, place: Option<PathBuf>) { self.place = place; self.stale = true; self.picked.clear(); self.at = None; self.from = 0; self.reveal = true; }
-    fn rate(&mut self, who: &[PathBuf], n: u8) { for p in who { if n == 0 { self.stars.remove(p); } else { self.stars.insert(p.clone(), n); } } let mut v: Vec<_> = self.stars.iter().filter_map(|(p, n)| p.to_str().filter(|p| !p.contains('\n')).map(|p| format!("{n}\t{p}\n"))).collect(); v.sort(); store("stars", v.concat()); if self.least > 0 || self.sort == Sort::Stars { self.stale = true; } }
+    fn rate(&mut self, who: &[PathBuf], n: u8) { for p in who { if n == 0 { self.stars.remove(p); } else { self.stars.insert(p.clone(), n); if !self.marks.contains_key(p) && let Some(m) = keep::mark(p) { self.marks.insert(p.clone(), m); } } } self.keep_stars(); if self.least > 0 || self.sort == Sort::Stars { self.stale = true; } }
+    fn keep_stars(&self) { let mut v: Vec<_> = self.stars.iter().filter_map(|(p, n)| { let t = keep::plain(p)?; Some(match self.marks.get(p) { Some(m) => format!("{n}\t{}\t{t}\n", keep::mark_text(*m)), None => format!("{n}\t{t}\n") }) }).collect(); v.sort(); store("stars", v.concat()); }
+    /// Где остановились: папка, порядок, размер
+    pub fn session(&self) -> String { format!("place={}\nsort={}\nflip={}\nsize={}\n", self.place.as_deref().and_then(keep::plain).unwrap_or(""), self.sort as u8, self.flip as u8, self.size.round()) }
+    pub fn resume(&mut self, k: &str, v: &str) { match k { "place" => self.place = (!v.is_empty()).then(|| PathBuf::from(v)), "sort" => self.sort = match v { "1" => Sort::Name, "2" => Sort::Stars, _ => Sort::Date }, "flip" => self.flip = v == "1", "size" => if let Ok(n) = v.parse::<f32>() && n.is_finite() { self.size = n.clamp(SMALL, LARGE); }, _ => {} } }
     pub fn refresh(&mut self) { self.stale = true; }
     /// Всё, что сейчас в сетке, по порядку
     pub fn paths(&self) -> Vec<PathBuf> { self.view.iter().map(|s| s.path.clone()).collect() }
@@ -101,6 +107,7 @@ impl Library {
 
     pub fn listen(&mut self, ctx: &egui::Context) {
         while let Ok(n) = self.rx.try_recv() { match n {
+            News::Moved(old, new) => { if !self.stars.contains_key(&new) && let Some(n) = self.stars.get(&old).copied() { self.stars.insert(new.clone(), n); if let Some(m) = self.marks.get(&old).copied() { self.marks.insert(new.clone(), m); } self.keep_stars(); self.stale = true; } self.moved.push((old, new)); }
             News::Found(d, v) => { self.found.insert(d, v); self.stale = true; }
             News::Thumb(p, i) => { if let Ok(mut q) = self.queue.0.lock() { q.going.remove(&p); } let t = i.map(|i| ctx.load_texture("thumb", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR })); self.thumbs.insert(p, (t, ctx.cumulative_frame_nr())); }
         } }
@@ -168,7 +175,7 @@ impl Library {
                 else if let Some(v) = place.as_ref().and_then(|p| self.found.get(p)) { ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, v.len().to_string(), k.small(), k.mute); }
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name)); let go = resp.clicked(); if let Some(p) = &place { resp.on_hover_text(p.display().to_string()); } if go && !on { self.go(place); }
             }
-            if let Some(d) = drop { self.folders.retain(|f| *f != d); self.keep_folders(); if self.place.as_ref() == Some(&d) || self.folders.is_empty() { let to = self.folders.first().or(self.near.as_ref()).or(self.samples.as_ref()).cloned(); self.go(to); } self.stale = true; }
+            if let Some(d) = drop { self.folders.retain(|f| *f != d); self.keep_folders(); if self.place.as_ref() == Some(&d) || self.place.is_none() && self.folders.len() < 2 { let to = self.folders.first().or(self.near.as_ref()).or(self.samples.as_ref()).cloned(); self.go(to); } self.stale = true; }
             let r = line(ui, 38.); if parts::word(ui, k, r.min + vec2(0., 9.), "Добавить папку", !busy).0.clicked() { act = Some(Act::Add); }
             rule(ui); let r = line(ui, 34.); ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "Не меньше", k.body(), k.soft); if let Some(n) = stars(ui, k, pos2(r.right() - 7.5 * 2.3 * 5., r.center().y - 9.), "least", self.least, 7.5, true) { self.least = n; self.stale = true; }
             let r = line(ui, 36.); let (w, end) = parts::word(ui, k, r.min + vec2(0., 6.), "Только с правками", true); if self.only_edited { parts::cut(ui.painter(), w.rect.left() + 2., w.rect.bottom() - 4., end - w.rect.left() + 8., 2.4, k.accent); } if w.clicked() { self.only_edited ^= true; self.stale = true; }
