@@ -6,8 +6,12 @@ fn tap4(t: texture_2d<f32>, uv: vec2f) -> vec4f { return textureSampleLevel(t, s
 fn mirror(p: vec2f) -> vec2f { return 1. - abs(1. - abs(p)); }
 fn circle(z: f32, uv: vec2f) -> f32 { let e = (uv - .5) * 2.; return max(abs(z - U.p[0].x) - .03, 0.) * U.p[0].y * (1. + U.p[2].w * dot(e, e) * .5); }
 
-// t0 снимок, t1 карта, t2 как край выражается через цвет
-@fragment fn cut(v: V) -> @location(0) vec4f { let m = tap(t1, v.uv); let k = tap4(t2, v.uv); return vec4f(m.r, select(clamp(dot(k.rgb, tap(t0, v.uv)) + k.a, 0., 1.), 0., m.b < .01), m.b, 1.); }
+// t0 снимок, t1 карта, t2 как край выражается через цвет, t3 край людей в крупном размере. p0.x: 0 без него, 1 с ним, 2 снимок ещё крупнее
+@fragment fn cut(v: V) -> @location(0) vec4f {
+  let m = tap(t1, v.uv); let k = tap4(t2, v.uv); var a = clamp(dot(k.rgb, tap(t0, v.uv)) + k.a, 0., 1.);
+  if (U.p[0].x > .5) { let f = clamp(cubic(t3, v.uv).r, 0., 1.); if (U.p[0].x < 1.5) { a = f; } a *= smoothstep(.0, .01, f) * smoothstep(.0, .02, m.g + m.b * .1); }
+  return vec4f(m.r, select(a, 0., m.b < .01), m.b, 1.);
+}
 
 // фон отдельно от предмета. p4.x: 0 цвет, 1 глубина, 2 наоборот: только сам предмет, без края
 @fragment fn split(v: V) -> @location(0) vec4f {
@@ -38,12 +42,12 @@ fn shape(p: vec2f, r: f32, cen: vec2f) -> f32 {
 }
 fn spot(i: i32, n: f32) -> vec3f { let r = sqrt((f32(i) + .5) / n); let a = f32(i) * 2.39996323; return vec3f(cos(a) * r, sin(a) * r, r); }
 
-// t0: фон, в альфе его глубина. В ответе альфа: кружок в пикселях
+// t0: фон, в альфе его глубина, t1: карта. Дорисованное под предметом почти не в счёт, иначе оно светится вокруг него. В ответе альфа: кружок в пикселях
 @fragment fn far(v: V) -> @location(0) vec4f {
   let c = v.uv; let o = tap4(t0, c); let r = circle(o.a, v.uv); if (r < .6) { return vec4f(o.rgb, r); }
   let n = U.p[3].x; let cen = (v.uv - .5) * 2.; var s = vec3f(0.); var w = 0.;
   for (var i = 0; i < i32(n); i++) {
-    let q = spot(i, n); let t = tap4(t0, mirror(c + q.xy * r / U.p[1].zw)); let g = shape(q.xy, q.z, cen) * max(step(t.a, o.a + .03), clamp(circle(t.a, v.uv) - q.z * r + 1., 0., 1.));
+    let q = spot(i, n); let at = mirror(c + q.xy * r / U.p[1].zw); let t = tap4(t0, at); let g = (.004 + 1. - smoothstep(.0, .5, tap(t1, at).b)) * shape(q.xy, q.z, cen) * max(step(t.a, o.a + .03), clamp(circle(t.a, v.uv) - q.z * r + 1., 0., 1.));
     s += t.rgb * g; w += g;
   }
   return vec4f(select(o.rgb, s / w, w > 1e-3), r);

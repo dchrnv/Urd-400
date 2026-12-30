@@ -5,6 +5,7 @@
 ## Методы
 
 - Снимок из зёрен: A. Newson, J. Delon, B. Galerne, «A Stochastic Film Grain Model for Resolution-Independent Rendering», Computer Graphics Forum, 2017. Взята идея из статьи, код авторов не использован.
+- Край человека по соседним точкам: A. Levin, D. Lischinski, Y. Weiss, «A Closed-Form Solution to Natural Image Matting», CVPR, 2006. Реализация своя.
 - Уточнение края силуэта: K. He, J. Sun, X. Tang, «Guided Image Filtering», ECCV, 2010. Реализация своя.
 
 ## Главные библиотеки

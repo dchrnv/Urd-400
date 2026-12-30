@@ -170,10 +170,11 @@ impl Engine {
 
     /// Глубина в красном, силуэт в зелёном, силуэт с запасом в синем. Край проводится заново по снимку в полном размере
     fn relief(&self, photo: &Photo, d: &depth::Depth, zf: f32) -> Tex {
-        let (m, k) = d.figure(zf); let (w, h) = (d.w as u32, d.h as u32); let (map, lean) = (self.target(w, h, F::Rgba8Unorm), self.target(w, h, WORK));
-        let half: Vec<u16> = k.iter().flatten().map(|v| half(*v)).collect();
-        for (t, bytes, row) in [(&map, m.as_flattened(), w * 4), (&lean, bytemuck::cast_slice(&half), w * 8)] { self.queue.write_texture(t.raw.as_image_copy(), bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }); }
-        let t = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.cut, &t, &[[0.; 4]; 20], &[&photo.srgb, &map, &lean], None, true); t
+        let (m, k) = d.figure(zf); let (w, h) = (d.w as u32, d.h as u32); let bits = |k: &[[f32; 4]]| -> Vec<u16> { k.iter().flatten().map(|v| half(*v)).collect() };
+        let put = |w: u32, h: u32, f: F, bytes: &[u8]| { let t = self.target(w, h, f); self.queue.write_texture(t.raw.as_image_copy(), bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32 / h), rows_per_image: None }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }); t };
+        let map = put(w, h, F::Rgba8Unorm, m.as_flattened()); let mut p: Data = [[0.; 4]; 20]; let (mut own, mut slope) = (None, None);
+        if let Some((w, h, a, k)) = d.fine(zf, photo.w.max(photo.h)) { p[0][0] = if k.is_some() { 2. } else { 1. }; own = Some(put(w, h, F::Rgba8Unorm, &a)); slope = k.map(|k| put(w, h, WORK, bytemuck::cast_slice(&bits(&k)))); }
+        let slope = slope.unwrap_or_else(|| put(w, h, WORK, bytemuck::cast_slice(&bits(&k)))); let t = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.cut, &t, &p, &[&photo.srgb, &map, &slope, own.as_ref().unwrap_or(&self.blank)], None, true); t
     }
 
     fn halves(&self, t: &Tex, times: u32) -> Vec<Tex> { let mut v: Vec<Tex> = vec![]; for _ in 0..times { let a = v.last().unwrap_or(t); if a.w.max(a.h) < 3 { break; } let d = self.target(a.w.div_ceil(2), a.h.div_ceil(2), WORK); self.draw(&self.pipes.down, &d, &[[0.; 4]; 20], &[a], None, true); v.push(d); } v }
@@ -190,13 +191,13 @@ impl Engine {
             // фон без предмета: и цвет, и глубина
             let fill = |mode: f32| { let mut q = p; q[4][0] = mode; let base = self.target(w, h, WORK); self.draw(&self.pipes.split, &base, &q, &[&photo.linear, depth], None, true); let mut up = self.halves(&base, 14); up.insert(0, base); let mut full = up.pop().expect("хотя бы один слой");
                 while let Some(fine) = up.pop() { let t = self.target(fine.w, fine.h, WORK); self.draw(&self.pipes.grow, &t, &q, &[&fine, &full], None, true); full = t; } full };
-            let empty = fill(0.); let bg = { let z = fill(1.); let t = self.target(w, h, WORK); self.draw(&self.pipes.pack, &t, &p, &[&empty, &z], None, true); 
-                if (k - 1.).abs() < 0.002 { t } else { let calm = self.blur(&z, long * 0.05); let far = self.target(w, h, WORK); self.draw(&self.pipes.warp, &far, &p, &[&t, &calm], None, true); far } };
+            let empty = fill(0.); let mut veil = None; let bg = { let z = fill(1.); let t = self.target(w, h, WORK); self.draw(&self.pipes.pack, &t, &p, &[&empty, &z], None, true); 
+                if (k - 1.).abs() < 0.002 { t } else { let calm = self.blur(&z, long * 0.05); let far = self.target(w, h, WORK); self.draw(&self.pipes.warp, &far, &p, &[&t, &calm], None, true); let v = self.target(w, h, WORK); self.draw(&self.pipes.warp, &v, &p, &[depth, &calm], None, true); veil = Some(v); far } };
             // в волосах и на краю к цвету предмета примешан цвет старого фона: он вычитается
             let own = { let solid = fill(2.); let t = self.target(w, h, WORK); self.draw(&self.pipes.clean, &t, &p, &[&photo.linear, depth, &solid, &empty], None, true); t };
             // большие кружки считаются по уменьшенному снимку: проб хватает, а края у них и так мягкие
             let level = |r: f32| (r / 22.).log2().ceil().clamp(1., 5.) as u32; let n = level(most * zf.max(1. - zf)); let small = self.halves(&bg, n); let small = small.last().unwrap_or(&bg);
-            let far = self.target(small.w, small.h, WORK); self.draw(&self.pipes.far, &far, &p, &[small], None, true);
+            let far = self.target(small.w, small.h, WORK); self.draw(&self.pipes.far, &far, &p, &[small, veil.as_ref().unwrap_or(depth)], None, true);
             let joined = self.target(w, h, WORK); self.draw(&self.pipes.join, &joined, &p, &[&own, depth, &bg, &far], None, true);
             let close = (1. - zf - 0.03).max(0.) * most; shot = Some(if close > 2. && zf < 0.92 {
                 let front = self.target(w, h, WORK); self.draw(&self.pipes.pack, &front, &p, &[&photo.linear, depth], None, true); let small = self.halves(&front, level(close)); let small = small.last().unwrap_or(&front);

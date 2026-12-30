@@ -10,10 +10,10 @@ static DEPTH: Net = Net { ops: include_str!("../data/depth.net"), weights: inclu
 
 /// Глубина снимка: 1 совсем близко, 0 далеко
 /// `man`: доля человека в каждой точке, если на снимке есть люди
-pub struct Depth { pub w: usize, pub h: usize, pub z: Vec<f32>, rgb: [Vec<f32>; 3], man: Option<Vec<f32>> }
+pub struct Depth { pub w: usize, pub h: usize, pub z: Vec<f32>, rgb: [Vec<f32>; 3], man: Option<Vec<f32>>, fine: Option<figure::Fine> }
 
 /// Среднее по квадрату со стороной 2r+1
-fn mean(a: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+pub(crate) fn mean(a: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let pass = |a: &[f32], w: usize, h: usize| { let mut o = vec![0f32; w * h]; for y in 0..h { let l = &a[y * w..][..w]; let mut s: f64 = l[..r.min(w)].iter().map(|v| *v as f64).sum(); for x in 0..w { if x + r < w { s += l[x + r] as f64; } if x > r { s -= l[x - r - 1] as f64; } let n = (x + r).min(w - 1) - x.saturating_sub(r) + 1; o[x * h + y] = (s / n as f64) as f32; } } o };
     pass(&pass(a, w, h), h, w)
 }
@@ -45,7 +45,8 @@ pub fn look(img: &RgbaImage) -> Depth {
     let small = image::imageops::thumbnail(img, w as u32, h as u32); let rgb = [0, 1, 2].map(|c| small.pixels().map(|p| p[c] as f32 / 255.).collect::<Vec<f32>>());
     // сеть отвечает в квадрате, снимок редко квадратный
     let z = stretch(&T { c: 1, h: SIDE, w: SIDE, d: z }, h, w).d; let mut z = guide(&z, &rgb, w, h, (w.max(h) / 60).max(2), 6e-3);
-    let man = figure::people(img).map(|m| stretch(&m, h, w).d);
+    let fine = figure::people(img).map(|m| figure::strands(img, &m));
+    let man = fine.as_ref().map(|f| { let (fw, fh) = (f.img.width() as usize, f.img.height() as usize); let soft = mean(&f.a, fw, fh, fw / w / 2); (0..w * h).map(|i| soft[((i / w) * 2 + 1) * fh / h / 2 * fw + ((i % w) * 2 + 1) * fw / w / 2]).collect::<Vec<f32>>() });
     // у края человека глубина не плавная: точка либо на нём, либо за ним
     if let Some(m) = &man {
         // сеть глубины размывает фигуру наружу, поэтому глубина фона берётся в стороне от неё
@@ -53,7 +54,7 @@ pub fn look(img: &RgbaImage) -> Depth {
         let on = share(&m.iter().map(|m| m.powi(4)).collect::<Vec<_>>(), (long / 40).max(2)); let away: Vec<f32> = near.iter().map(|n| if *n < 0.01 { 1. } else { 0. }).collect(); let off = share(&away, (long / 14).max(4));
         for i in 0..w * h { if near[i] < 0.01 { continue; } let own = if on.1[i] > 0.02 { on.0[i] / on.1[i] } else { z[i] }; let own = if m[i] > 0.98 { z[i] } else { own }; let back = if off.1[i] > 0.005 { off.0[i] / off.1[i] } else { z[i].min(own) }; z[i] = back * (1. - m[i]) + own * m[i]; }
     }
-    Depth { w, h, z, rgb, man }
+    Depth { w, h, z, rgb, man, fine }
 }
 
 impl Depth {
@@ -61,7 +62,7 @@ impl Depth {
     pub fn cover(&self, a: usize, b: usize, top: f32) -> Depth {
         let k = (a as f32 / self.w as f32).max(b as f32 / self.h as f32); let (dx, dy) = ((self.w as f32 * k - a as f32) / 2., (self.h as f32 * k - b as f32) * top);
         let at = |v: &[f32]| (0..a * b).map(|i| { let (x, y) = (((i % a) as f32 + 0.5 + dx) / k, ((i / a) as f32 + 0.5 + dy) / k); v[(y as usize).min(self.h - 1) * self.w + (x as usize).min(self.w - 1)] }).collect::<Vec<f32>>();
-        Depth { w: a, h: b, z: at(&self.z), rgb: [at(&self.rgb[0]), at(&self.rgb[1]), at(&self.rgb[2])], man: self.man.as_deref().map(at) }
+        Depth { w: a, h: b, z: at(&self.z), rgb: [at(&self.rgb[0]), at(&self.rgb[1]), at(&self.rgb[2])], man: self.man.as_deref().map(at), fine: None }
     }
     /// Силуэт предмета по одной глубине. Граница ищется там, где на снимке меньше всего промежуточной глубины, а край уточняется по цвету.
     fn thing(&self, zf: f32) -> Vec<f32> {
@@ -88,6 +89,12 @@ impl Depth {
             for i in 0..w * h { if f[i] < 0.02 || f[i] > 0.95 { continue; } let n = if f[i] > 0.5 { &on } else { &off }; if n.1[i] > 1e-3 { z[i] = n.0[i] / n.1[i]; } } }
         // человек резок весь: рука и камера в руке не расплываются
         (a.iter().zip(wide).zip(&z).map(|((e, m), z)| [((if known { z + (zf - z) * e } else { *z }) * 255.).round() as u8, (e * 255.).round() as u8, ((m * if known { 12. } else { 25. }).min(1.) * 255.) as u8, 255]).collect(), (0..w * h).map(|i| [k[0][i], k[1][i], k[2][i], b[i]]).collect())
+    }
+    /// Край людей в крупном размере, если на них навели: размер, доля человека и, для снимков ещё крупнее, как она выражается через цвет
+    pub fn fine(&self, zf: f32, long: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<[f32; 4]>>)> {
+        let f = self.fine.as_ref()?; self.people(zf)?; let (w, h) = f.img.dimensions(); let px = f.a.iter().flat_map(|a| [(a * 255.).round() as u8; 4]).collect();
+        let k = (long as f32 > w.max(h) as f32 * 1.3).then(|| { let rgb = [0, 1, 2].map(|c| f.img.pixels().map(|p| p[c] as f32 / 255.).collect::<Vec<f32>>()); let n = (w * h) as usize; let (k, b) = lean(&f.a, &rgb, w as usize, h as usize, 2, 1e-5); (0..n).map(|i| [k[0][i], k[1][i], k[2][i], b[i]]).collect() });
+        Some((w, h, px, k))
     }
     /// Отдельные фигуры: их точки
     fn crowd(&self) -> Vec<Vec<usize>> {

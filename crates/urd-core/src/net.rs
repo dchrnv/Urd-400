@@ -5,21 +5,22 @@ use std::collections::HashMap;
 pub struct T { pub c: usize, pub h: usize, pub w: usize, pub d: Vec<f32> }
 pub struct Net { pub ops: &'static str, pub weights: &'static [u8] }
 
-struct Job<'a> { a: &'a T, per: usize, k: usize, own: bool, st: usize, pad: usize, h: usize, w: usize, weights: &'a [u8] }
+/// `a` уже с полями по краям, поэтому каждая строка берётся целиком
+struct Job<'a> { a: &'a T, per: usize, k: usize, own: bool, st: usize, h: usize, w: usize, weights: &'a [u8] }
 
-/// Один слой на выходе: `each` весов подряд, начиная с `raw`
+/// Один слой на выходе: `each` весов подряд, начиная с `raw`. Слагаемые собираются по восемь, чтобы реже ходить в память
 #[inline(always)]
 fn plane_any(j: &Job, o: usize, raw: usize, scale: f32, out: &mut [f32]) {
-    let a = j.a;
-    for y in 0..j.h { let line = &mut out[y * j.w..][..j.w];
+    let a = j.a; let mut sum: Vec<(f32, &[f32])> = Vec::with_capacity(j.per * j.k * j.k); let reach = (j.w - 1) * j.st + 1;
+    for y in 0..j.h { let line = &mut out[y * j.w..][..j.w]; sum.clear();
         for c in 0..j.per { let src = &a.d[(if j.own { o } else { c }) * a.h * a.w..][..a.h * a.w];
-            for ky in 0..j.k { let sy = y * j.st + ky; if sy < j.pad || sy - j.pad >= a.h { continue; } let row = &src[(sy - j.pad) * a.w..][..a.w];
-                for kx in 0..j.k {
-                    let v = j.weights[raw + (c * j.k + ky) * j.k + kx] as i8 as f32 * scale; if v == 0. { continue; }
-                    let x0 = if kx < j.pad { (j.pad - kx).div_ceil(j.st) } else { 0 }; if a.w + j.pad <= kx { continue; } let x1 = j.w.min((a.w + j.pad - kx - 1) / j.st + 1); if x0 >= x1 { continue; } let from = x0 * j.st + kx - j.pad;
-                    if j.st == 1 { for (l, r) in line[x0..x1].iter_mut().zip(&row[from..]) { *l += v * r; } } else { for (l, r) in line[x0..x1].iter_mut().zip(row[from..].iter().step_by(j.st)) { *l += v * r; } }
-                } }
-        } }
+            for ky in 0..j.k { let row = &src[(y * j.st + ky) * a.w..][..a.w]; for kx in 0..j.k { let v = j.weights[raw + (c * j.k + ky) * j.k + kx] as i8; if v != 0 { sum.push((v as f32 * scale, &row[kx..][..reach])); } } } }
+        if j.st > 1 { for (v, r) in &sum { for (l, r) in line.iter_mut().zip(r.iter().step_by(j.st)) { *l += v * r; } } continue; }
+        let mut eights = sum.chunks_exact(8);
+        for t in &mut eights { let v: [f32; 8] = std::array::from_fn(|i| t[i].0); let r: [&[f32]; 8] = std::array::from_fn(|i| &t[i].1[..j.w]);
+            for x in 0..j.w { line[x] += v[0] * r[0][x] + v[1] * r[1][x] + v[2] * r[2][x] + v[3] * r[3][x] + v[4] * r[4][x] + v[5] * r[5][x] + v[6] * r[6][x] + v[7] * r[7][x]; } }
+        for (v, r) in eights.remainder() { for (l, r) in line.iter_mut().zip(*r) { *l += v * r; } }
+    }
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -34,9 +35,10 @@ impl Net {
     fn f32_at(&self, i: usize) -> f32 { f32::from_le_bytes(self.weights[i * 4..i * 4 + 4].try_into().expect("четыре байта")) }
 
     #[allow(clippy::too_many_arguments)]
-    fn conv(&self, a: &T, out: usize, per: usize, k: usize, own: bool, st: usize, pad: usize, off: usize) -> T {
-        let (h, w) = ((a.h + 2 * pad - k) / st + 1, (a.w + 2 * pad - k) / st + 1); let n = h * w; let mut d = vec![0f32; out * n]; let (first, each) = (off / 4, per * k * k); let raw = off + out * 8;
-        let job = Job { a, per, k, own, st, pad, h, w, weights: self.weights }; let job = &job;
+    fn conv(&self, a: &T, out: usize, per: usize, k: usize, own: bool, st: usize, rim: usize, off: usize) -> T {
+        let padded; let a = if rim > 0 { padded = pad(a, &[rim; 4]); &padded } else { a };
+        let (h, w) = ((a.h - k) / st + 1, (a.w - k) / st + 1); let n = h * w; let mut d = vec![0f32; out * n]; let (first, each) = (off / 4, per * k * k); let raw = off + out * 8;
+        let job = Job { a, per, k, own, st, h, w, weights: self.weights }; let job = &job;
         let next = std::sync::Mutex::new(d.chunks_mut(n).enumerate()); let next = &next; let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(out);
         std::thread::scope(|s| for _ in 0..threads { s.spawn(move || loop { let Some((o, p)) = next.lock().unwrap_or_else(|e| e.into_inner()).next() else { break }; p.fill(self.f32_at(first + out + o)); plane(job, o, raw + o * each, self.f32_at(first + o), p); }); });
         T { c: out, h, w, d }
