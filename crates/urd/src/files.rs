@@ -35,9 +35,20 @@ pub fn small(img: &RgbaImage) -> RgbaImage {
     let t = image::imageops::thumbnail(img, nw, nh); image::imageops::crop_imm(&t, (nw - a) / 2, ((nh - b) as f32 * TOP) as u32, a, b).to_image()
 }
 
+/// Снимок для карусели: целиком, но небольшой
+pub fn big(img: &RgbaImage) -> RgbaImage { let (w, h) = img.dimensions(); let k = 1200. / w.max(h) as f32; if k >= 1. { return img.clone(); } image::imageops::thumbnail(img, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1)) }
+
+/// Папка «примеры» рядом с программой или выше неё, в папке проекта
+pub fn samples() -> Vec<PathBuf> {
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok(); let near = exe.iter().flat_map(|e| e.ancestors().skip(1).take(4)).map(PathBuf::from).chain(std::env::current_dir().ok());
+    near.map(|d| folder(&d.join("примеры"))).find(|v| !v.is_empty()).unwrap_or_default()
+}
+
 /// Снимки из той же папки, по имени
-pub fn beside(path: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = path.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path())
+pub fn beside(path: &Path) -> Vec<PathBuf> { let mut v = path.parent().map(folder).unwrap_or_default(); if !v.iter().any(|p| p == path) { v.insert(0, path.to_path_buf()); } v }
+
+fn folder(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| KINDS.contains(&x.to_lowercase().as_str())) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
-    v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())); if !v.iter().any(|p| p == path) { v.insert(0, path.to_path_buf()); } v
+    v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())); v
 }
