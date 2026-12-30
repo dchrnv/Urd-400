@@ -35,7 +35,7 @@ pub struct Engine { device: wgpu::Device, queue: wgpu::Queue, layout: wgpu::Bind
 /// Загруженный снимок
 pub struct Photo { srgb: Tex, linear: Tex, depth: OnceLock<Arc<depth::Depth>>,
     /// силуэт для последней точки наводки
-    relief: Mutex<Option<(u32, Arc<Tex>)>>, pub w: u32, pub h: u32 }
+    relief: Mutex<Option<((u32, bool), Arc<Tex>)>>, pub w: u32, pub h: u32 }
 impl Photo { pub fn depth(&self) -> Option<&Arc<depth::Depth>> { self.depth.get() } }
 
 /// Свет, прошедший через объектив
@@ -50,6 +50,8 @@ pub struct Recipe {
     pub lens: Option<usize>,
     /// диафрагма: 0 закрыта, 1 открыта до конца
     pub open: f32,
+    /// пейзаж или портрет, от 0 до 1: насколько велики расстояния для этого стекла
+    pub deep: f32,
     /// куда навели: место на снимке и его глубина
     pub focus: [f32; 3],
     /// фокусное расстояние, мм; снято на 50
@@ -59,7 +61,7 @@ pub struct Recipe {
     /// отпечаток: материал, фактура, возраст, край, наклон
     pub paper: usize, pub tex: f32, pub age: f32, pub edge: f32, pub tilt: f32,
 }
-impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, focus: [0.5, 0.5, 0.8], mm: 50., film: 1, grain: true, grain_size: 1., paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
+impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 1, grain: true, grain_size: 1., paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
 impl Recipe {
     /// Что на самом деле в камере: старый способ приносит свою эмульсию, трём пластинкам нужен цвет
     fn film(&self) -> Film {
@@ -68,7 +70,7 @@ impl Recipe {
     }
     fn radius(&self) -> f32 { let f = self.film(); f.crystal_radius() * self.grain_size * if f.is_mesh() { 1. } else { PAPERS[self.paper].fine } }
     /// Всё, от чего зависит объектив: пока оно то же, проходить стекло заново не нужно
-    pub fn glass(&self) -> Option<(usize, [u32; 5])> { self.lens.map(|l| (l, [self.open, self.mm, self.focus[0], self.focus[1], self.focus[2]].map(f32::to_bits))) }
+    pub fn glass(&self) -> Option<(usize, [u32; 6])> { self.lens.map(|l| (l, [self.open, self.deep, self.mm, self.focus[0], self.focus[1], self.focus[2]].map(f32::to_bits))) }
     /// Всё, от чего зависит отпечаток без зерна
     pub fn tone(&self) -> (usize, bool, bool, [u32; 5]) { (self.film, PAPERS[self.paper].blind, self.paper == paper::THREE, [self.ev, self.cmy[0], self.cmy[1], self.cmy[2], if self.paper == paper::THREE { self.age } else { 0. }].map(f32::to_bits)) }
 }
@@ -169,8 +171,8 @@ impl Engine {
     pub fn attach(&self, photo: &Photo, d: Arc<depth::Depth>) { let _ = photo.depth.set(d); }
 
     /// Глубина в красном, силуэт в зелёном, силуэт с запасом в синем. Край проводится заново по снимку в полном размере
-    fn relief(&self, photo: &Photo, d: &depth::Depth, zf: f32) -> Tex {
-        let (m, k) = d.figure(zf); let (w, h) = (d.w as u32, d.h as u32); let bits = |k: &[[f32; 4]]| -> Vec<u16> { k.iter().flatten().map(|v| half(*v)).collect() };
+    fn relief(&self, photo: &Photo, d: &depth::Depth, zf: f32, cut: bool) -> Tex {
+        let (m, k) = d.figure(zf, cut); let (w, h) = (d.w as u32, d.h as u32); let bits = |k: &[[f32; 4]]| -> Vec<u16> { k.iter().flatten().map(|v| half(*v)).collect() };
         let put = |w: u32, h: u32, f: F, bytes: &[u8]| { let t = self.target(w, h, f); self.queue.write_texture(t.raw.as_image_copy(), bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32 / h), rows_per_image: None }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }); t };
         let map = put(w, h, F::Rgba8Unorm, m.as_flattened()); let mut p: Data = [[0.; 4]; 20]; let (mut own, mut slope) = (None, None);
         if let Some((w, h, a, k)) = d.fine(zf, photo.w.max(photo.h)) { p[0][0] = if k.is_some() { 2. } else { 1. }; own = Some(put(w, h, F::Rgba8Unorm, &a)); slope = k.map(|k| put(w, h, WORK, bytemuck::cast_slice(&bits(&k)))); }
@@ -183,10 +185,10 @@ impl Engine {
     pub fn expose(&self, photo: &Photo, r: &Recipe) -> Scene {
         let Some(l) = r.lens.map(|i| &LENSES[i]) else { return Scene { tex: None } }; let (w, h) = (photo.w, photo.h); let long = w.max(h) as f32; let mut shot = None;
         if let Some(d) = photo.depth.get() {
-            let zf = r.focus[2]; let depth = {
+            let zf = r.focus[2]; let key = (zf.to_bits(), (r.mm - 50.).abs() > 0.1 && d.scene > 0.5); let depth = {
                 let mut held = photo.relief.lock().unwrap_or_else(|e| e.into_inner());
-                match &*held { Some((k, t)) if *k == zf.to_bits() => t.clone(), _ => { let t = Arc::new(self.relief(photo, d, zf)); *held = Some((zf.to_bits(), t.clone())); t } }
-            }; let depth = &*depth; let k = r.mm / 50.; let grown = (1. / k).max(1.); let most = long * 0.062 * l.blur * (l.f / l.stop(r.open)).powf(0.8); let mut p: Data = [[0.; 4]; 20];
+                match &*held { Some((k, t)) if *k == key => t.clone(), _ => { let t = Arc::new(self.relief(photo, d, zf, key.1)); *held = Some((key, t.clone())); t } }
+            }; let depth = &*depth; let k = r.mm / 50.; let grown = (1. / k).max(1.); let most = long * 0.062 * l.blur * (l.f / l.stop(r.open)).powf(0.8) * (0.07 + 0.93 * r.deep); let mut p: Data = [[0.; 4]; 20];
             p[0] = [zf, most, k, grown]; p[1] = [r.focus[0], r.focus[1], w as f32, h as f32]; p[2] = [l.cat * (0.25 + 0.75 * r.open), l.rim, l.blades, l.bend]; p[3] = [200., r.open, 0., 0.];
             // фон без предмета: и цвет, и глубина
             let fill = |mode: f32| { let mut q = p; q[4][0] = mode; let base = self.target(w, h, WORK); self.draw(&self.pipes.split, &base, &q, &[&photo.linear, depth], None, true); let mut up = self.halves(&base, 14); up.insert(0, base); let mut full = up.pop().expect("хотя бы один слой");

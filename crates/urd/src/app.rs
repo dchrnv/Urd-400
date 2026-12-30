@@ -15,7 +15,7 @@ const VIEW: u32 = 2560;
 type Pair = (image::RgbaImage, image::RgbaImage);
 enum News { Deep(PathBuf, Arc<Depth>), Opened(PathBuf, Result<Pair, String>), Small(PathBuf, Option<image::RgbaImage>), Progress(f32), Saved(Result<PathBuf, String>), Nothing }
 
-type Glass = (Option<(usize, [u32; 5])>, bool);
+type Glass = (Option<(usize, [u32; 6])>, bool);
 type Tone = (usize, bool, bool, [u32; 5]);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,7 +88,7 @@ impl App {
                 if !self.shelf.contains(&p) { self.shelf = files::beside(&p); self.small.clear(); }
                 self.small.insert(p.clone(), Some(picture_of(ctx, &small))); self.path = p; self.reveal = true;
             }
-            News::Deep(p, d) => if p == self.path && let (Some(photo), Some(tiny)) = (&self.photo, &self.tiny) { self.recipe.focus = d.subject(); self.engine.attach(tiny, Arc::new(d.cover(files::SMALL.0 as usize, files::SMALL.1 as usize, files::TOP))); self.engine.attach(photo, d); }
+            News::Deep(p, d) => if p == self.path && let (Some(photo), Some(tiny)) = (&self.photo, &self.tiny) { self.recipe.focus = d.subject(); self.recipe.deep = d.scene; self.engine.attach(tiny, Arc::new(d.cover(files::SMALL.0 as usize, files::SMALL.1 as usize, files::TOP))); self.engine.attach(photo, d); }
             News::Opened(_, Err(e)) => self.word = e,
             News::Small(p, s) => { if let Some(s) = s { self.small.insert(p, Some(picture_of(ctx, &s))); } }
             News::Progress(k) => self.busy = Some(k),
@@ -148,6 +148,7 @@ impl App {
                 Step::Lens => if let Some(l) = r.lens.map(|l| &LENSES[l]) {
                     knob("Диафрагма", &mut r.open, 0., 1., 0.8, &|v| { let s = l.stop(v); format!("f/{}", if s < 9.95 { format!("{s:.1}").replace('.', ",") } else { format!("{s:.0}") }) });
                     let mut turn = (r.mm / 50.).log2(); knob("Фокусное", &mut turn, 0.8f32.log2(), 1., 0., &|v| format!("{:.0} мм", 50. * v.exp2())); r.mm = 50. * turn.exp2();
+                    let own = self.photo.as_ref().and_then(|p| p.depth()).map_or(1., |d| d.scene); knob("Глубина", &mut r.deep, 0., 1., own, &|v| if v < 0.25 { "пейзаж".into() } else if v > 0.75 { "портрет".into() } else { "между".into() });
                     tip = if self.photo.as_ref().is_some_and(|p| p.depth().is_none()) { "Считаю глубину…" } else { "Щёлкни по снимку: туда и резкость." };
                 } else { tip = "Выбери стекло внизу, и фон поплывёт сам."; },
                 Step::Grain => {

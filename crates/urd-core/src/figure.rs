@@ -10,7 +10,7 @@ use image::{RgbaImage, imageops::{FilterType, resize as scale, thumbnail}};
 static MATTE: Net = Net { ops: include_str!("../data/matte.net"), weights: include_bytes!("../data/matte.bin") };
 static PERSON: Net = Net { ops: include_str!("../data/person.net"), weights: include_bytes!("../data/person.bin") };
 /// Насколько должны совпасть две сети
-const AGREE: f32 = 0.6;
+const AGREE: f32 = 0.45;
 
 fn input(img: &RgbaImage, w: usize, h: usize) -> T {
     // сначала крупное уменьшение средним, потом точный размер

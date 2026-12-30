@@ -10,7 +10,9 @@ static DEPTH: Net = Net { ops: include_str!("../data/depth.net"), weights: inclu
 
 /// Глубина снимка: 1 совсем близко, 0 далеко
 /// `man`: доля человека в каждой точке, если на снимке есть люди
-pub struct Depth { pub w: usize, pub h: usize, pub z: Vec<f32>, rgb: [Vec<f32>; 3], man: Option<Vec<f32>>, fine: Option<figure::Fine> }
+pub struct Depth { pub w: usize, pub h: usize, pub z: Vec<f32>, rgb: [Vec<f32>; 3], man: Option<Vec<f32>>, fine: Option<figure::Fine>,
+    /// 0 пейзаж: глубина тянется плавной лестницей; 1 портрет: ближнее обрывается резко, за ним пустота
+    pub scene: f32 }
 
 /// Среднее по квадрату со стороной 2r+1
 pub(crate) fn mean(a: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
@@ -48,6 +50,13 @@ fn behind(rgb: &[Vec<f32>; 3], m: &[f32], raw: &[f32], (lo, k): (f32, f32), w: u
     let z: Vec<f32> = new.iter().map(|v| ((*v * slope as f32 + shift as f32 - lo) * k).clamp(0., 1.)).collect(); guide(&stretch(&T { c: 1, h: SIDE, w: SIDE, d: z }, h, w).d, &fill, w, h, (long / 60).max(2), 6e-3)
 }
 
+/// Портрет или пейзаж: насколько резки самые крутые обрывы карты, если смотреть на неё в мелком размере
+fn scene(z: &[f32], w: usize, h: usize) -> f32 {
+    let n = SIDE; let small = stretch(&T { c: 1, h, w, d: mean(z, w, h, (w.max(h) / n / 2).max(1)) }, n, n).d; let mut jump = Vec::with_capacity(n * n);
+    for y in 0..n - 1 { for x in 0..n - 1 { let i = y * n + x; jump.push((small[i + 1] - small[i]).abs().max((small[i + n] - small[i]).abs())); } } jump.sort_by(f32::total_cmp);
+    let t = ((jump[jump.len() * 99 / 100] - 0.045) / 0.065).clamp(0., 1.); t * t * (3. - 2. * t)
+}
+
 pub fn look(img: &RgbaImage) -> Depth {
     let tiny = image::imageops::resize(&image::imageops::thumbnail(img, (img.width()).min(1024), (img.height()).min(1024)), SIDE as u32, SIDE as u32, image::imageops::FilterType::Triangle);
     let mut rgb = vec![0f32; 3 * SIDE * SIDE]; for (i, p) in tiny.pixels().enumerate() { for c in 0..3 { rgb[c * SIDE * SIDE + i] = p[c] as f32 / 255.; } }
@@ -64,7 +73,7 @@ pub fn look(img: &RgbaImage) -> Depth {
         let on = share(&m.iter().map(|m| m.powi(4)).collect::<Vec<_>>(), (long / 40).max(2)); let back = behind(&rgb, m, &raw, (lo, k), w, h);
         for i in 0..w * h { let own = if m[i] > 0.98 || on.1[i] <= 0.02 { z[i] } else { on.0[i] / on.1[i] }; z[i] = back[i] * (1. - m[i]) + own * m[i]; }
     }
-    Depth { w, h, z, rgb, man, fine }
+    let scene = scene(&z, w, h); Depth { w, h, z, rgb, man, fine, scene }
 }
 
 impl Depth {
@@ -72,7 +81,7 @@ impl Depth {
     pub fn cover(&self, a: usize, b: usize, top: f32) -> Depth {
         let k = (a as f32 / self.w as f32).max(b as f32 / self.h as f32); let (dx, dy) = ((self.w as f32 * k - a as f32) / 2., (self.h as f32 * k - b as f32) * top);
         let at = |v: &[f32]| (0..a * b).map(|i| { let (x, y) = (((i % a) as f32 + 0.5 + dx) / k, ((i / a) as f32 + 0.5 + dy) / k); v[(y as usize).min(self.h - 1) * self.w + (x as usize).min(self.w - 1)] }).collect::<Vec<f32>>();
-        Depth { w: a, h: b, z: at(&self.z), rgb: [at(&self.rgb[0]), at(&self.rgb[1]), at(&self.rgb[2])], man: self.man.as_deref().map(at), fine: None }
+        Depth { w: a, h: b, z: at(&self.z), rgb: [at(&self.rgb[0]), at(&self.rgb[1]), at(&self.rgb[2])], man: self.man.as_deref().map(at), fine: None, scene: self.scene }
     }
     /// Силуэт предмета по одной глубине. Граница ищется там, где на снимке меньше всего промежуточной глубины, а край уточняется по цвету.
     fn thing(&self, zf: f32) -> Vec<f32> {
@@ -87,10 +96,10 @@ impl Depth {
         let r = (w.max(h) / 64).max(2); let hard: Vec<f32> = self.z.iter().map(|z| if *z > cut { 1. } else { 0. }).collect(); let edge = guide(&hard, &self.rgb, w, h, r, 2e-5);
         edge.iter().zip(mean(&hard, w, h, r)).map(|(e, m)| if m < 0.02 { 0. } else if m > 0.98 { 1. } else { ((e - 0.12) / 0.70).clamp(0., 1.) }).collect()
     }
-    /// Силуэт того, на что навели: люди по своей сети, всё остальное по глубине.
+    /// Силуэт того, на что навели: люди по своей сети, а предмет по глубине и только если его надо вырезать (`cut`). Иначе слои перетекают друг в друга без границы.
     /// Возвращает тройки (глубина; доля предмета; он же с запасом наружу) и то, как край выражается через цвет
-    pub fn figure(&self, zf: f32) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
-        let (w, h) = (self.w, self.h); let people = self.people(zf); let known = people.is_some(); let front = self.crowd_at(|z| z - zf >= 0.25); let mut a = people.unwrap_or_else(|| if front.is_some() { vec![0.; w * h] } else { self.thing(zf) }); let long = w.max(h);
+    pub fn figure(&self, zf: f32, cut: bool) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
+        let (w, h) = (self.w, self.h); let people = self.people(zf); let known = people.is_some(); let front = self.crowd_at(|z| z - zf >= 0.25); let mut a = people.unwrap_or_else(|| if front.is_some() || !cut { vec![0.; w * h] } else { self.thing(zf) }); let long = w.max(h);
         // кто ближе резкости, из картинки вынимается: размытым он ляжет поверх
         if let Some(f) = &front { a.iter_mut().zip(mean(f, w, h, (long / 100).max(2))).for_each(|(a, f)| if f > 0.002 { *a = 0. }); }
         let r = (long / if known { 220 } else { 64 }).max(2); let gone: Vec<f32> = match &front { Some(f) => a.iter().zip(f).map(|(a, f)| a.max(*f)).collect(), None => a.clone() }; let wide = mean(&gone, w, h, r); let (k, b) = lean(&a, &self.rgb, w, h, (long / 200).max(2), 1e-4);

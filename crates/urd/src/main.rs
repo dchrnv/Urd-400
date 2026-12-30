@@ -14,6 +14,7 @@ const HELP: &str = "Urd 400
     --lens имя      объектив: plain, summicron, helios, petzval, trioplan и другие
     --open число    диафрагма от 0 (закрыта) до 1 (0.8)
     --mm число      фокусное расстояние от 40 до 135 (50)
+    --deep число    глубина: 0 пейзаж, 1 портрет (угадывается сама)
     --focus x,y     куда навести, доли снимка от 0 до 1 (на ближнее в середине)
     --paper имя     отпечаток: paper, matte, cyan, calotype, daguerre, albumen, ambro,
                     tin, plate, platinum, gum, oro, three (paper)
@@ -32,7 +33,7 @@ fn main() {
 }
 
 fn batch(args: &[String]) -> Result<(), String> {
-    let (mut input, mut out, mut focus, mut r) = (None, None, None, urd_core::Recipe::default());
+    let (mut input, mut out, mut focus, mut deep, mut r) = (None, None, None, None, urd_core::Recipe::default());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut next = || it.next().ok_or_else(|| format!("после {a} нужно значение"));
@@ -42,6 +43,7 @@ fn batch(args: &[String]) -> Result<(), String> {
             "--lens" => { let id = next()?; r.lens = Some(urd_core::LENSES.iter().position(|f| f.id == id).ok_or_else(|| format!("нет объектива «{id}»"))?); }
             "--paper" => { let id = next()?; r.paper = urd_core::PAPERS.iter().position(|f| f.id == id).ok_or_else(|| format!("нет отпечатка «{id}»"))?; }
             "--mm" => r.mm = number(next()?, 40., 135.)?,
+            "--deep" => deep = Some(number(next()?, 0., 1.)?),
             "--open" => r.open = number(next()?, 0., 1.)?, "--tex" => r.tex = number(next()?, 0., 1.)?, "--age" => r.age = number(next()?, 0., 1.)?, "--edge" => r.edge = number(next()?, 0., 1.)?, "--tilt" => r.tilt = number(next()?, 0., 1.)?,
             "--focus" => { let v = list(next()?)?; if v.len() != 2 { return Err("--focus ждёт два числа: x,y".into()); } focus = Some((v[0].clamp(0., 1.), v[1].clamp(0., 1.))); }
             "--cmy" => { let v = list(next()?)?; r.cmy = v.try_into().map_err(|_| "--cmy ждёт три числа")?; r.cmy = r.cmy.map(|c: f32| c.clamp(-1., 1.)); }
@@ -56,7 +58,7 @@ fn batch(args: &[String]) -> Result<(), String> {
     let img = files::open(input.as_ref())?;
     let engine = pollster::block_on(urd_core::Engine::headless())?;
     let photo = engine.load(&img, 8192);
-    if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; engine.attach(&photo, std::sync::Arc::new(d)); }
+    if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; r.deep = deep.unwrap_or(d.scene); println!("{}", if r.deep < 0.25 { "Пейзаж" } else if r.deep > 0.75 { "Портрет" } else { "Между пейзажем и портретом" }); engine.attach(&photo, std::sync::Arc::new(d)); }
     let done = engine.render(&photo, &r, |k| { eprint!("\rПроявляю: {:.0} %", k * 100.); true }).ok_or("остановлено")?;
     eprintln!(); files::save(&done, out.as_ref())
 }
