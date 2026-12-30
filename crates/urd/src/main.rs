@@ -31,6 +31,8 @@ const HELP: &str = "Urd 400
     --fx имя=число,...                     остальные ручки сцены, список в crates/urd-core/src/fx.rs
     --cut x,y,w,h   кадр: середина и размер, доли снимка (0.5,0.5,1,1)
     --turn число    горизонт в градусах, по часовой
+    --slant x,y     наклон листа, от -1 до 1: вбок и вдоль, чтобы выпрямить стены
+    --level, --walls  найти горизонт самому; найти горизонт и выпрямить стены
     --size число                          размер зерна (1 = как на плёнке; сетки сразу крупнее)
     --mesh число                          насколько проступает сетка, от 0 до 1 (0.6)
     --no-grain                            без зерна";
@@ -45,7 +47,7 @@ fn main() {
 
 fn batch(args: &[String]) -> Result<(), String> {
     let (mut input, mut out, mut focus, mut deep, mut size, mut r) = (None, None, None, None, None, urd_core::Recipe::default());
-    let mut it = args.iter();
+    let mut auto = None; let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut next = || it.next().ok_or_else(|| format!("после {a} нужно значение"));
         match a.as_str() {
@@ -61,6 +63,8 @@ fn batch(args: &[String]) -> Result<(), String> {
             "--light" => { let v = list(next()?)?; if v.len() != 9 { return Err("--light ждёт девять чисел".into()); } r.light = urd_core::Light { contrast: v[0], high: v[1], low: v[2], white: v[3], black: v[4], warm: v[5], tint: v[6], vivid: v[7], sat: v[8] }; }
             "--fx" => for one in next()?.split(',') { let (id, v) = one.split_once('=').ok_or("--fx ждёт имя=число")?; let i = urd_core::fx::DIALS.iter().position(|d| d.id == id).ok_or_else(|| format!("нет ручки «{id}»"))?; let d = &urd_core::fx::DIALS[i]; r.fx.0[i] = number(v, d.lo, d.hi)?; },
             "--cut" => { let v = list(next()?)?; if v.len() != 4 { return Err("--cut ждёт четыре числа".into()); } r.cut.c = [v[0], v[1]]; r.cut.s = [v[2], v[3]]; }
+            "--slant" => { let v = list(next()?)?; if v.len() != 2 { return Err("--slant ждёт два числа".into()); } r.cut.slant = [v[0].clamp(-1., 1.), v[1].clamp(-1., 1.)]; }
+            "--level" => auto = Some(false), "--walls" => auto = Some(true),
             "--turn" => r.cut.turn = number(next()?, -45., 45.)?,
             "--ev" => r.ev = next()?.parse().map_err(|_| "экспозиция должна быть числом")?,
             "--size" => size = Some(next()?.parse::<f32>().map_err(|_| "размер зерна должен быть числом")?.clamp(0.5, 60.)),
@@ -73,7 +77,7 @@ fn batch(args: &[String]) -> Result<(), String> {
     let (input, out) = (input.ok_or("не указан снимок")?, out.ok_or("не указан файл для результата")?);
     r.grain_size = size.unwrap_or(urd_core::FILMS[r.film].home()); let img = files::open(input.as_ref())?;
     let engine = pollster::block_on(urd_core::Engine::headless())?;
-    let photo = engine.load(&img, 8192); r.cut.tidy([img.width() as f32, img.height() as f32]);
+    let photo = engine.load(&img, 8192); let film = [img.width() as f32, img.height() as f32]; if let Some(walls) = auto { match urd_core::lines::straighten(&urd_core::lines::find(&img), &r.cut, film, walls) { Some((t, s)) => { (r.cut.turn, r.cut.slant) = (t, s); println!("Горизонт {t:.1}°, наклон {:.2} {:.2}", s[0], s[1]); } None => println!("Ровных линий не нашлось") } } r.cut.nest(film);
     if r.lens.is_none() && r.fx[urd_core::fx::HAZE] != 0. { engine.attach(&photo, std::sync::Arc::new(urd_core::depth::look(&img))); }
     if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; r.deep = deep.unwrap_or(d.scene); println!("{}", if r.deep < 0.25 { "Пейзаж" } else if r.deep > 0.75 { "Портрет" } else { "Между пейзажем и портретом" }); engine.attach(&photo, std::sync::Arc::new(d)); }
     let done = engine.render(&photo, &r, |k| { eprint!("\rПроявляю: {:.0} %", k * 100.); true }).ok_or("остановлено")?;

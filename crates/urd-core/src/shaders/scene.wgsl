@@ -85,7 +85,7 @@ fn flare(uv: vec2f, form: i32, seed: f32) -> vec3f {
     if (m == 0) { let e = clamp(up(l), vec3f(0.), vec3f(1.)); c = max(c, dn(1. - (1. - clamp(up(c), vec3f(0.), vec3f(1.))) * (1. - e))); } else if (m == 1) { c += l; } else { let a = clamp(up(c), vec3f(0.), vec3f(1.)); let b = .5 + .5 * clamp(up(l), vec3f(0.), vec3f(1.)); c = dn(a + (2. * b - 1.) * (sqrt(a) - a) * 1.6); }
   }
   if (abs(U.p[0].x) > 0.) {
-    let e = v.uv * film - U.p[2].xy; let s = vec2f(dot(U.p[1].xz, e), dot(U.p[1].yw, e)) / U.p[2].zw * 2.; let side = U.p[2].zw / max(U.p[2].z, U.p[2].w); let r = U.p[0].z; let k = s * mix(vec2f(1.), side, max(r, 0.)); let n = 2. + 6. * max(-r, 0.);
+    let e = v.uv * film - U.p[2].xy; let s0 = vec2f(dot(U.p[1].xz, e), dot(U.p[1].yw, e)); let s = s0 / max(1. - dot(U.p[5].yz, s0), .02) / U.p[2].zw * 2.; let side = U.p[2].zw / max(U.p[2].z, U.p[2].w); let r = U.p[0].z; let k = s * mix(vec2f(1.), side, max(r, 0.)); let n = 2. + 6. * max(-r, 0.);
     let d = pow(pow(abs(k.x), n) + pow(abs(k.y), n), 1. / n); let at = mix(.25, 1.35, U.p[0].y); let f = mix(.04, .75, U.p[0].w); let m = smoothstep(at - f, at + f, d); let a = U.p[0].x; if (a < 0.) { c *= exp2(a * 3.6 * m); } else { c = mix(c, vec3f(max(1., lu(c))), a * m * .9); }
   }
   let old = U.p[3].z; if (old > 0.) {

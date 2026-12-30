@@ -140,7 +140,7 @@ impl App {
         if t == Tool::Shots { self.end_crop(true); if self.lib.on { self.lib.on = false; self.reveal = true; } else { self.show_shots(ctx); } return; }
         if t == Tool::Crop && self.crop.is_none() { self.start_crop(); return; } self.end_crop(true);
         match t {
-            Tool::Crop | Tool::Shots => {} Tool::Leaf => self.leaf(), Tool::Pick => self.picking = !self.picking, Tool::Split => { self.split = if self.split.is_some() { None } else { Some(0.5) }; self.picking = false; }
+            Tool::Crop | Tool::Shots | Tool::TurnBack | Tool::TurnOn | Tool::Mirror | Tool::MirrorDown => {} Tool::Leaf => self.leaf(), Tool::Pick => self.picking = !self.picking, Tool::Split => { self.split = if self.split.is_some() { None } else { Some(0.5) }; self.picking = false; }
             Tool::Fit => self.fit = true, Tool::One => { let long = self.full.as_ref().map_or(1, |f| f.width().max(f.height())); if self.fit { (self.look.x, self.look.y) = (0.5, 0.5); } self.look.um = (FRAME_UM / long as f32).min(self.whole_um()); self.fit = false; }
             Tool::Story => { self.telling = !self.telling; self.tale_top = true; } Tool::Back => self.visit(self.tale.back()), Tool::Forth => self.visit(self.tale.forth()), Tool::Open => self.ask(ctx), Tool::Save => self.save(ctx), Tool::Done => self.take(ctx),
         }
@@ -422,14 +422,22 @@ impl App {
     }
 
     fn crop_knobs(&mut self, ui: &mut egui::Ui, k: &'static Skin, r: Rect) {
-        let Some(mut c) = self.crop.take() else { return }; let cut = &mut self.recipe.cut; let mut y = r.top(); let gap = 22.;
-        if parts::slider(ui, k, pos2(r.left(), y), SIDE, "Горизонт", "horizon", &mut cut.turn, -20., 20., 0., &[], |v| format!("{}°", history::signed(v, 1., 1))).changed() { c.lean(cut); } y += 66.;
-        ui.painter().text(pos2(r.left(), y), Align2::LEFT_TOP, "Пропорции", k.small(), k.mute); y += 30.; let mut x = r.left();
-        for (i, (n, _)) in crop::RATIOS.iter().enumerate() { let w = ui.painter().layout_no_wrap((*n).into(), k.body(), k.text).size(); if x + w.x > r.right() { x = r.left(); y += 36.; } let (h, end) = parts::word(ui, k, pos2(x, y), n, true); if i == c.ratio { parts::cut(ui.painter(), x - 2., y + w.y + 3., w.x + 12., 2.4, k.accent); } if h.clicked() { c.set_ratio(i, cut); } x = end + gap; } y += 52.;
-        let words = |ui: &egui::Ui, y: f32, v: &[&'static str]| { let mut x = r.left(); let mut hit = ""; for n in v { let (h, end) = parts::word(ui, k, pos2(x, y), n, true); if h.clicked() { hit = n; } x = end + gap; } hit };
-        match words(ui, y, &["Повернуть", "Отразить"]) { "Повернуть" => { cut.quarter_on(); c.turned(cut); } "Отразить" => cut.mirror(), _ => {} } y += 38.;
-        match words(ui, y, &["Рамку набок", "Весь снимок"]) { "Рамку набок" => c.swap(cut), "Весь снимок" => { cut.turn = 0.; c.all(cut); } _ => {} } y += 58.;
-        self.crop = Some(c); match words(ui, y, &["Готово", "Отменить"]) { "Готово" => self.end_crop(true), "Отменить" => self.end_crop(false), _ => {} }
+        const W: f32 = SIDE - 12.; let Some(mut c) = self.crop.take() else { return }; let full = self.full.clone(); let cut = &mut self.recipe.cut; let gap = 22.; let mut end = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| egui::ScrollArea::vertical().id_salt("crop").auto_shrink([false; 2]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO; let row = |ui: &mut egui::Ui, h: f32| ui.allocate_exact_size(vec2(W, h), Sense::hover()).0;
+            let words = |ui: &mut egui::Ui, h: f32, v: &[&'static str]| { let r = row(ui, h); let mut x = r.left(); let mut hit = ""; for n in v { let (w, end) = parts::word(ui, k, pos2(x, r.top() + 4.), n, true); if w.clicked() { hit = n; } x = end + gap; } hit };
+            let title = |ui: &mut egui::Ui, t: &str| { let r = row(ui, 32.); ui.painter().text(pos2(r.left(), r.center().y + 2.), Align2::LEFT_CENTER, t, k.small(), k.mute); }; let hundred = |v: f32| history::signed(v, 100., 0);
+            let a = row(ui, 52.); if parts::slider(ui, k, a.min, W, "Горизонт", "horizon", &mut cut.turn, -20., 20., 0., &[], |v| format!("{}°", history::signed(v, 1., 1))).changed() { c.told = ""; c.lean(cut); }
+            let a = row(ui, 52.); if parts::slider(ui, k, a.min, W, "Стены", "slant y", &mut cut.slant[1], -1., 1., 0., &[], hundred).changed() { c.told = ""; c.lean(cut); }
+            let a = row(ui, 52.); if parts::slider(ui, k, a.min, W, "Вбок", "slant x", &mut cut.slant[0], -1., 1., 0., &[], hundred).changed() { c.told = ""; c.lean(cut); }
+            if let Some(img) = &full { match words(ui, 34., &["Автогоризонт", "Выпрямить стены"]) { "Автогоризонт" => c.straighten(cut, img, false), "Выпрямить стены" => c.straighten(cut, img, true), _ => {} } }
+            if !c.told.is_empty() { let r = row(ui, 26.); ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, c.told, k.small(), k.mute); } ui.add_space(8.);
+            title(ui, "Пропорции"); let mut r = row(ui, 34.); let mut x = r.left(); for (i, (n, _)) in crop::RATIOS.iter().enumerate() { let w = ui.painter().layout_no_wrap((*n).into(), k.body(), k.text).size(); if x + w.x > r.right() { x = r.left(); r = row(ui, 34.); } let (h, end) = parts::word(ui, k, pos2(x, r.top() + 2.), n, true); if i == c.ratio { parts::cut(ui.painter(), x - 2., r.top() + 2. + w.y + 3., w.x + 12., 2.4, k.accent); } if h.clicked() { c.set_ratio(i, cut); } x = end + gap; }
+            ui.add_space(12.); let a = row(ui, 48.); let mut x = a.left() - 8.; for (t, n) in [(Tool::TurnBack, "Повернуть влево"), (Tool::TurnOn, "Повернуть вправо"), (Tool::Mirror, "Отразить слева направо"), (Tool::MirrorDown, "Отразить сверху вниз")] { if parts::tool(ui, k, pos2(x, a.top()), t, n, true, false).clicked() { c.turned(cut, |c| match t { Tool::TurnBack => c.quarter_back(), Tool::TurnOn => c.quarter_on(), Tool::Mirror => c.mirror(), _ => c.mirror_down() }); } x += parts::TOOL + 12.; }
+            ui.add_space(8.); match words(ui, 36., &["Рамку набок", "Весь снимок"]) { "Рамку набок" => c.swap(cut), "Весь снимок" => { cut.turn = 0.; cut.slant = [0.; 2]; c.told = ""; c.all(cut); } _ => {} }
+            ui.add_space(10.); match words(ui, 36., &["Готово", "Отменить"]) { "Готово" => end = Some(true), "Отменить" => end = Some(false), _ => {} }
+        }));
+        self.crop = Some(c); if let Some(keep) = end { self.end_crop(keep); }
     }
 
     /// Что сейчас происходит

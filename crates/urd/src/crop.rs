@@ -1,25 +1,32 @@
 //! Выбор кадра: рамка поверх целого снимка, ручки горизонта и пропорций.
 use crate::skin::Skin;
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
-use urd_core::{Cut, Recipe};
+use urd_core::{Cut, Recipe, lines::{self, Line}};
 
 pub const RATIOS: [(&str, f32); 7] = [("Свободно", 0.), ("Как снято", -1.), ("1:1", 1.), ("5:4", 1.25), ("4:3", 4. / 3.), ("3:2", 1.5), ("16:9", 16. / 9.)];
 
-/// `was`: каким рецепт был до кадрирования; `want`: размер, к которому рамка вернётся, когда горизонт это позволит
-pub struct Crop { pub was: Recipe, want: [f32; 2], pub ratio: usize, grab: Option<[f32; 2]>, pub film: [f32; 2] }
+/// `was`: каким рецепт был до кадрирования; `want`, `home`: размер и место, к которым рамка вернётся, когда горизонт это позволит;
+/// `lines`: прямые на снимке, `told`: что сказать, если их не нашлось
+pub struct Crop { pub was: Recipe, want: [f32; 2], home: [f32; 2], lines: Option<Vec<Line>>, pub told: &'static str, pub ratio: usize, grab: Option<[f32; 2]>, pub film: [f32; 2] }
 
 impl Crop {
-    pub fn new(r: &Recipe, film: [f32; 2]) -> Self { Self { was: *r, want: r.cut.s, ratio: 0, grab: None, film } }
+    pub fn new(r: &Recipe, film: [f32; 2]) -> Self { Self { was: *r, want: r.cut.s, home: r.cut.c, lines: None, told: "", ratio: 0, grab: None, film } }
     fn wide(&self, c: &Cut) -> f32 { let o = c.laid(self.film); o[0] / o[1] }
     /// Пропорции рамки; лежачая она или стоячая, решает нынешняя рамка
     fn shape(&self, c: &Cut) -> Option<f32> { let a = self.wide(c); match RATIOS[self.ratio].1 { 0. => None, v if v < 0. => Some(a), v => { let now = a * c.s[0] / c.s[1]; Some(if now < 1. { 1. / v } else { v }) } } }
-    pub fn lean(&mut self, c: &mut Cut) { c.s = self.want; c.tidy(self.film); }
+    pub fn lean(&mut self, c: &mut Cut) { c.s = self.want; c.c = self.home; c.nest(self.film); }
+    /// Ставит снимок ровно по прямым линиям; `walls`: выправляет и стены
+    pub fn straighten(&mut self, c: &mut Cut, img: &image::RgbaImage, walls: bool) {
+        let l = self.lines.get_or_insert_with(|| lines::find(img)); match lines::straighten(l, c, self.film, walls) { Some((t, s)) => { self.told = if (c.turn - t).abs() < 0.06 && c.slant.iter().zip(s).all(|(a, b)| (a - b).abs() < 0.012) { "Уже ровно" } else { "" }; (c.turn, c.slant) = (t, s); self.lean(c); } None => self.told = "Ровных линий не нашлось" }
+    }
     pub fn set_ratio(&mut self, i: usize, c: &mut Cut) { self.ratio = i; if let Some(v) = self.shape(c) { self.spread(c, v); } }
     /// Лежачая рамка становится стоячей и наоборот
     pub fn swap(&mut self, c: &mut Cut) { let v = self.wide(c) * c.s[0] / c.s[1]; self.spread(c, 1. / v); }
-    fn spread(&mut self, c: &mut Cut, v: f32) { let a = self.wide(c); c.s = if a / v > 1. { [v / a, 1.] } else { [1., a / v] }; let k = c.slack(self.film); if k < 0.35 { c.c = [0.5; 2]; } c.tidy(self.film); self.want = c.s; }
-    pub fn all(&mut self, c: &mut Cut) { c.c = [0.5; 2]; c.s = [1.; 2]; self.ratio = 0; self.want = c.s; c.tidy(self.film); }
-    pub fn turned(&mut self, c: &Cut) { self.want = c.s; }
+    fn spread(&mut self, c: &mut Cut, v: f32) { let a = self.wide(c); c.s = if a / v > 1. { [v / a, 1.] } else { [1., a / v] }; let k = c.slack(self.film); if k < 0.35 { c.c = [0.5; 2]; } c.tidy(self.film); self.hold(c); }
+    pub fn all(&mut self, c: &mut Cut) { c.c = [0.5; 2]; c.s = [1.; 2]; self.ratio = 0; self.hold(c); c.nest(self.film); }
+    pub fn hold(&mut self, c: &Cut) { self.want = c.s; self.home = c.c; }
+    /// Снимок повернули или отразили: рамка поворачивается с ним, и место, куда ей вернуться, тоже
+    pub fn turned(&mut self, c: &mut Cut, f: impl Fn(&mut Cut)) { let mut home = Cut { c: self.home, s: self.want, ..*c }; f(&mut home); f(c); self.hold(&home); }
 
     /// `o`: середина рамки на экране, `um`: микрон в точке экрана
     pub fn drag(&mut self, resp: &egui::Response, ui: &egui::Ui, c: &mut Cut, r: Rect, um: f32) {
@@ -36,7 +43,7 @@ impl Crop {
         if !to.fits(self.film) { let step = |k: f32| Cut { c: [was.c[0] + (to.c[0] - was.c[0]) * k, was.c[1] + (to.c[1] - was.c[1]) * k], s: [was.s[0] + (to.s[0] - was.s[0]) * k, was.s[1] + (to.s[1] - was.s[1]) * k], ..was }; let (mut a, mut b) = (0., 1.); for _ in 0..12 { let m = (a + b) / 2.; if step(m).fits(self.film) { a = m; } else { b = m; } } to = step(a);
             // вдоль края двигаться можно и дальше
             if g == [0., 0.] && a < 0.98 { for one in [[d.x * (1. - a), 0.], [0., d.y * (1. - a)]] { let mut t = to; t.shift(one, self.film); if t.fits(self.film) { to = t; } } } }
-        *c = to; self.want = to.s;
+        *c = to; self.hold(c);
     }
 }
 

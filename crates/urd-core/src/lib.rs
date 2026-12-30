@@ -10,6 +10,7 @@ mod lens;
 mod net;
 mod paper;
 pub use frame::{Cut, Window};
+pub mod lines;
 pub use fx::Fx;
 pub use film::{Crystal, FILMS, Film};
 pub use lens::{LENSES, Lens};
@@ -236,7 +237,7 @@ impl Engine {
         if on(&[HALO, SHINE, DIFFUSE, GLOW]) { let cur = now.as_ref().unwrap_or(light); let hi = self.target((w / 2).max(8), (h / 2).max(8), WORK); p = zero; p[0] = [0.62, 1.8, 0., 0.]; self.draw(&self.pipes.high, &hi, &p, &[cur], None, true); let (a, b, c) = (self.blur(&hi, long * 0.005 / 2.), self.blur(&hi, long * 0.026 / 2.), self.blur(cur, long * 0.010)); p[0] = [f[HALO], f[SHINE], f[DIFFUSE], f[GLOW]]; now = Some(run(7, &p, &[cur, &a, &b, &c])); }
         if on(&[TILT]) { let cur = now.as_ref().unwrap_or(light); let (a, b) = (self.blur(cur, long * 0.0035), self.blur(cur, long * 0.013)); p = zero; p[0] = [f[TILT], f[TILT + 1], f[TILT + 2], f[TILT + 3].to_radians()]; p[1] = [side[0], side[1], 0., 0.]; now = Some(run(5, &p, &[cur, &a, &b])); }
         if on(&[SMEAR]) { let (s, c) = f[SMEAR_ANGLE].to_radians().sin_cos(); let n = f[SMEAR] * f[SMEAR] * 0.05; p = zero; p[0] = [c * n / side[0], s * n / side[1], 0., 0.]; now = Some(run(6, &p, &[now.as_ref().unwrap_or(light)])); }
-        if on(&[VIG, DUST, SCRATCH, LEAK]) { let film = Self::frame(photo); let win = r.cut.window(film); p = zero; p[0] = [f[VIG], f[VIG + 1], f[VIG + 2], f[VIG + 3]]; p[1] = win.m; p[2] = [win.c[0], win.c[1], win.s[0], win.s[1]]; p[3] = [film[0], film[1], f[DUST], f[SCRATCH]]; p[4] = [f[LEAK], f[LEAK_FORM], f[LEAK_ANGLE].to_radians(), f[LEAK_BLEND]]; p[5][0] = f[SEED]; now = Some(run(8, &p, &[now.as_ref().unwrap_or(light)])); }
+        if on(&[VIG, DUST, SCRATCH, LEAK]) { let film = Self::frame(photo); let win = r.cut.window(film); p = zero; p[0] = [f[VIG], f[VIG + 1], f[VIG + 2], f[VIG + 3]]; let b = win.back(); p[1] = [b[0], b[2], b[1], b[3]]; p[2] = [win.c[0], win.c[1], win.s[0], win.s[1]]; p[3] = [film[0], film[1], f[DUST], f[SCRATCH]]; p[4] = [f[LEAK], f[LEAK_FORM], f[LEAK_ANGLE].to_radians(), f[LEAK_BLEND]]; p[5] = [f[SEED], win.p[0], win.p[1], 0.]; now = Some(run(8, &p, &[now.as_ref().unwrap_or(light)])); }
         now
     }
 
@@ -293,10 +294,10 @@ impl Engine {
         // фактура ложится поверх готовых зёрен, заново их набирать незачем
         let dress = Some([r.tex, r.age, r.edge, r.tilt, r.mesh, s.warn as u8 as f32]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., mesh: 0., ..*r }, before.to_bits(), s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
         if !fresh && worn && s.count >= need { return 1.; }
-        let fr = Self::frame(photo); let win = r.window(photo.w, photo.h); let cs = 4. * rad; let at = win.film([look.x, look.y]); let (cx, cy) = (at[0] * fr[0], at[1] * fr[1]); let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
+        let fr = Self::frame(photo); let win = r.window(photo.w, photo.h); let cs = 4. * rad; let here = win.at([look.x, look.y]); let [cx, cy] = here.c; let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
         let mut p: Data = [[0.; 4]; 20]; p[0] = [s.w as f32, s.h as f32, look.um, rad]; p[1] = [fr[0], fr[1], cx, cy];
         p[2] = [cx - ix * cs, cy - iy * cs, cs, f.crystal.code()];
-        p[4] = [if f.mono { 0. } else { 1. }, need as f32, before, if f.is_mesh() { r.mesh } else { 1. }]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7] = [r.tilt, s.warn as u8 as f32, 0., 0.]; p[8] = win.m; p[9] = [win.s[0], win.s[1], look.x * win.s[0], look.y * win.s[1]];
+        p[4] = [if f.mono { 0. } else { 1. }, need as f32, before, if f.is_mesh() { r.mesh } else { 1. }]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7] = [r.tilt, s.warn as u8 as f32, here.p[0], here.p[1]]; p[8] = here.m; p[9] = [win.s[0], win.s[1], look.x * win.s[0], look.y * win.s[1]];
         if s.count < need {
             let n = portion.clamp(1, need - s.count); p[3] = [ix, iy, n as f32, s.count as f32];
             self.draw(&self.pipes.grain, &s.acc[1 - s.cur], &p, &[&print.tone], Some(&s.acc[s.cur]), true); s.cur = 1 - s.cur; s.count += n;

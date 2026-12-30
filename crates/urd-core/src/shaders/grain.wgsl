@@ -8,8 +8,8 @@ fn pcg(a: vec3u) -> vec3u {
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= v >> vec3u(16u);
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; return v;
 }
-// кадр: p8 как лист повёрнут относительно плёнки, p9 размер листа и середина вида на нём
-fn lay(d: vec2f) -> vec2f { return vec2f(dot(U.p[8].xy, d), dot(U.p[8].zw, d)); }
+// кадр: p8 как лист повёрнут относительно плёнки, p7.zw как он наклонён, p9 размер листа и середина вида на нём
+fn lay(d: vec2f) -> vec2f { return vec2f(dot(U.p[8].xy, d), dot(U.p[8].zw, d)) / max(1. + dot(U.p[7].zw, d), .02); }
 fn off(at: vec2f, sh: vec2f) -> bool { return any(at < vec2f(0.)) || any(at > U.p[1].xy) || any(sh < vec2f(0.)) || any(sh > U.p[9].xy); }
 fn rnd(c: vec2i, k: i32) -> vec3f { return vec3f(pcg(vec3u(u32(c.x + 100000), u32(c.y + 100000), u32(k)))) * (1. / 4294967296.); }
 
@@ -89,7 +89,7 @@ fn turn2(p: vec2f, a: f32) -> vec2f { return vec2f(cos(a) * p.x - sin(a) * p.y, 
   let n = i32(U.p[3].z); let first = i32(U.p[3].w); var a = vec3f(0.);
   for (var i = 0; i < n; i++) {
     let j = fract(vec2f(.5) + f32(first + i) * vec2f(.754877666, .569840291)) - .5; let q = U.p[2].xy + lay((px + j) * um);
-    if (U.p[2].w > 9.) { a += mesh(clamp(at + lay(j * um), vec2f(0.), U.p[1].xy), i32(U.p[2].w)); }
+    if (U.p[2].w > 9.) { a += mesh(clamp(U.p[1].zw + lay((px + j) * um), vec2f(0.), U.p[1].xy), i32(U.p[2].w)); }
     else if (U.p[4].x > .5) { a += vec3f(silver(q, 0), silver(q, 1), silver(q, 2)); } else { a += vec3f(silver(q, 1)); }
   }
   let all = was.a + f32(n);

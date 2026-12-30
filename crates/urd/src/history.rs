@@ -79,7 +79,7 @@ fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
         if i == SEED { return ("seed", "Другой узор".into()); } let v = value(d, i, b.fx[i]); return (d.id, if d.group.is_empty() { format!("{} {v}", d.name) } else { format!("{}: {} {v}", d.group, d.name.to_lowercase()) });
     }
     if a.mute != b.mute { let i = (a.mute ^ b.mute).trailing_zeros(); let n = SECTIONS.iter().find(|s| s.0 == i).map_or(["Свет", "Цвет", "Цветные стёкла"][i.min(2) as usize], |s| s.1); return ("mute", format!("{n}: {}", if b.mute >> i & 1 == 1 { "погашено" } else { "включено" })); }
-    if a.cut != b.cut { return if a.cut.turn != b.cut.turn && a.cut.quarter == b.cut.quarter && a.cut.flip == b.cut.flip { ("cut", format!("Горизонт {}°", signed(b.cut.turn, 1., 1))) } else { ("cut", "Кадр".into()) }; }
+    if a.cut != b.cut { return if a.cut.slant != b.cut.slant && a.cut.quarter == b.cut.quarter && a.cut.flip == b.cut.flip { ("cut", "Перспектива".into()) } else if a.cut.turn != b.cut.turn && a.cut.quarter == b.cut.quarter && a.cut.flip == b.cut.flip { ("cut", format!("Горизонт {}°", signed(b.cut.turn, 1., 1))) } else { ("cut", "Кадр".into()) }; }
     if a.open != b.open { return ("open", format!("Диафрагма {}", b.lens.map_or(String::new(), |l| stop(l, b.open)))); }
     if a.mm != b.mm { return ("mm", format!("Фокусное {:.0} мм", b.mm)); }
     if a.deep != b.deep { return ("deep", format!("Глубина: {}", deep(b.deep))); }

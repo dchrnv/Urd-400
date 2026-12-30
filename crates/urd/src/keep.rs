@@ -28,7 +28,7 @@ const FIELDS: [Field; 28] = [("ev", |r| &mut r.ev), ("c", |r| &mut r.cmy[0]), ("
     ("contrast", |r| &mut r.light.contrast), ("high", |r| &mut r.light.high), ("low", |r| &mut r.light.low), ("white", |r| &mut r.light.white), ("black", |r| &mut r.light.black), ("warm", |r| &mut r.light.warm), ("tint", |r| &mut r.light.tint), ("vivid", |r| &mut r.light.vivid), ("sat", |r| &mut r.light.sat),
     ("cut-x", |r| &mut r.cut.c[0]), ("cut-y", |r| &mut r.cut.c[1]), ("cut-w", |r| &mut r.cut.s[0]), ("cut-h", |r| &mut r.cut.s[1]), ("turn", |r| &mut r.cut.turn),
     ("open", |r| &mut r.open), ("deep", |r| &mut r.deep), ("focus-x", |r| &mut r.focus[0]), ("focus-y", |r| &mut r.focus[1]), ("focus-z", |r| &mut r.focus[2]), ("mm", |r| &mut r.mm), ("size", |r| &mut r.grain_size), ("mesh", |r| &mut r.mesh), ("tex", |r| &mut r.tex), ("age", |r| &mut r.age)];
-const MORE: [Field; 2] = [("edge", |r| &mut r.edge), ("tilt", |r| &mut r.tilt)];
+const MORE: [Field; 4] = [("slant-x", |r| &mut r.cut.slant[0]), ("slant-y", |r| &mut r.cut.slant[1]), ("edge", |r| &mut r.edge), ("tilt", |r| &mut r.tilt)];
 
 fn write(r: &Recipe) -> String {
     let (mut r, mut d) = (*r, Recipe::default()); let mut s = String::new(); let mut put = |k: &str, v: String| s += &format!(" {k}={v}");

@@ -45,7 +45,7 @@ pub fn step(ui: &Ui, s: &Skin, at: Pos2, icon: Icon, text: &str, on: bool) -> Re
 
 /// Инструмент верхнего ряда
 #[derive(Clone, Copy, PartialEq)]
-pub enum Tool { Shots, Leaf, Crop, Pick, Split, Fit, One, Story, Back, Forth, Open, Save, Done }
+pub enum Tool { Shots, Leaf, Crop, Pick, Split, Fit, One, Story, Back, Forth, Open, Save, Done, TurnBack, TurnOn, Mirror, MirrorDown }
 impl Tool {
     fn draw(self, p: &Painter, o: Pos2, c: Color32) {
         const Z: f32 = 1.12; let k = Stroke::new(1.6, c); let at = |x: f32, y: f32| o + vec2(x, y) * Z; let line = |v: &[(f32, f32)]| { p.add(Shape::line(v.iter().map(|(x, y)| at(*x, *y)).collect(), k)); };
@@ -62,6 +62,8 @@ impl Tool {
             Tool::Back | Tool::Forth => { let f = |x: f32| if self == Tool::Back { x } else { 24. - x }; let mut v = vec![(4., 9.5)]; v.extend(arc(14.5, 14.5, 5., -90., 90.)); v.push((8.5, 19.5)); let v: Vec<_> = v.into_iter().map(|(x, y)| (f(x), y)).collect(); line(&v); line(&[(f(8.5), 5.), (f(4.), 9.5), (f(8.5), 14.)]); }
             Tool::Open => line(&[(2., 19.5), (2., 5.), (9., 5.), (11.5, 8.), (22., 8.), (22., 19.5), (2., 19.5)]),
             Tool::Save => { line(&[(12., 2.5), (12., 15.)]); line(&[(6.8, 10.), (12., 15.2), (17.2, 10.)]); line(&[(3., 15.5), (3., 21.), (21., 21.), (21., 15.5)]); }
+            Tool::TurnBack | Tool::TurnOn => { let f = |x: f32| if self == Tool::TurnBack { x } else { 24. - x }; let v: Vec<_> = arc(13., 13., 8., -165., 100.).into_iter().map(|(x, y)| (f(x), y)).collect(); line(&v); line(&[(f(3.4), 4.8), (f(5.2), 10.6), (f(11.), 8.9)]); }
+            Tool::Mirror | Tool::MirrorDown => { let f = |x: f32, y: f32| if self == Tool::Mirror { (x, y) } else { (y, x) }; let g = |v: &[(f32, f32)]| v.iter().map(|(x, y)| f(*x, *y)).collect::<Vec<_>>(); line(&g(&[(9., 4.), (9., 20.), (1.5, 20.), (9., 4.)])); line(&g(&[(15., 4.), (15., 20.), (22.5, 20.), (15., 4.)])); for i in 0..4 { let y = 2. + i as f32 * 5.6; line(&g(&[(12., y), (12., y + 3.2)])); } }
             Tool::Done => line(&[(3.5, 12.5), (9.5, 18.5), (20.5, 6.)]),
         }
     }
