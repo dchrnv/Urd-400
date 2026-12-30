@@ -56,12 +56,12 @@ pub struct Recipe {
     pub focus: [f32; 3],
     /// фокусное расстояние, мм; снято на 50
     pub mm: f32,
-    /// узор
-    pub film: usize, pub grain: bool, pub grain_size: f32,
+    /// узор; `mesh`: насколько сетка проступает сквозь снимок
+    pub film: usize, pub grain: bool, pub grain_size: f32, pub mesh: f32,
     /// отпечаток: материал, фактура, возраст, край, наклон
     pub paper: usize, pub tex: f32, pub age: f32, pub edge: f32, pub tilt: f32,
 }
-impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 0, grain: true, grain_size: 1., paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
+impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 0, grain: true, grain_size: 1., mesh: 0.6, paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
 impl Recipe {
     /// Что на самом деле в камере: старый способ приносит свою эмульсию, трём пластинкам нужен цвет
     fn film(&self) -> Film {
@@ -83,7 +83,7 @@ pub struct Print { tone: Tex, id: u64 }
 pub struct Look { pub x: f32, pub y: f32, pub um: f32 }
 
 /// Картинка на экране. Зерно накапливается от кадра к кадру: снимок допроявляется на глазах
-pub struct Screen { acc: [Tex; 2], out: Tex, cur: usize, count: u32, key: Option<(u64, Look, Recipe, u32, [u32; 4])>, dress: Option<[f32; 4]>, pub w: u32, pub h: u32,
+pub struct Screen { acc: [Tex; 2], out: Tex, cur: usize, count: u32, key: Option<(u64, Look, Recipe, u32, [u32; 4])>, dress: Option<[f32; 5]>, pub w: u32, pub h: u32,
     /// цвет поля вокруг снимка
     pub bench: [f32; 4] }
 impl Screen { pub fn view(&self) -> &wgpu::TextureView { &self.out.view } }
@@ -234,12 +234,12 @@ impl Engine {
     pub fn show(&self, s: &mut Screen, photo: &Photo, print: &Print, r: &Recipe, look: Look, original: bool, portion: u32) -> f32 {
         let f = &r.film(); let rad = r.radius(); let need = if r.grain && !original && !FILMS[r.film].is_bare() { Self::need(look.um, if f.is_mesh() { rad * 0.3 } else { rad }) } else { 0 };
         // фактура ложится поверх готовых зёрен, заново их набирать незачем
-        let dress = Some([r.tex, r.age, r.edge, r.tilt]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., ..*r }, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
+        let dress = Some([r.tex, r.age, r.edge, r.tilt, r.mesh]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., mesh: 0., ..*r }, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
         if !fresh && worn && s.count >= need { return 1.; }
         let fr = Self::frame(photo); let cs = 4. * rad; let (cx, cy) = (look.x * fr[0], look.y * fr[1]); let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
         let mut p: Data = [[0.; 4]; 20]; p[0] = [s.w as f32, s.h as f32, look.um, rad]; p[1] = [fr[0], fr[1], cx, cy];
         p[2] = [cx - ix * cs, cy - iy * cs, cs, f.crystal.code()];
-        p[4] = [if f.mono { 0. } else { 1. }, need as f32, original as u32 as f32, 0.]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7][0] = r.tilt;
+        p[4] = [if f.mono { 0. } else { 1. }, need as f32, original as u32 as f32, if f.is_mesh() { r.mesh } else { 1. }]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7][0] = r.tilt;
         if s.count < need {
             let n = portion.clamp(1, need - s.count); p[3] = [ix, iy, n as f32, s.count as f32];
             self.draw(&self.pipes.grain, &s.acc[1 - s.cur], &p, &[&print.tone], Some(&s.acc[s.cur]), true); s.cur = 1 - s.cur; s.count += n;

@@ -29,7 +29,7 @@ fn finger(q: vec2f, at: vec2f, r: f32, a: f32) -> f32 { let p = turn(q - at, a) 
 fn material(c: vec3f, q: vec2f, s: vec2f) -> vec3f {
   let id = i32(U.p[6].x); let tex = U.p[6].y; let age = U.p[6].z; let edge = U.p[6].w; var v = pow(clamp(dot(c, LW) / .9, 0., 1.), 1. / 2.2); let sd = side(q, s);
   switch id {
-    case 1: { return ramp(v, vec3f(.115, .11, .105), vec3f(.36, .35, .335), vec3f(.66, .645, .62), vec3f(.95, .935, .905)) * (1. + fibre(q) * .07 * tex); }
+    case 1: { return ramp(v, vec3f(.115, .11, .105), vec3f(.36, .35, .335), vec3f(.66, .645, .62), vec3f(.95, .935, .905)) * (1. + fibre(q) * .07 * tex) * mix(vec3f(1.), to_srgb(c) / max(to_srgb(vec3f(dot(c, LW))), vec3f(.02)), .85); }   // цветная плёнка на матовой остаётся цветной
     case 2: { // цианотипия
       let f = fibre(q); v = clamp(v + f * .07 * tex, 0., 1.); let paper = mix(vec3f(.945, .94, .905), vec3f(.90, .87, .77), age * .6) * (1. + f * .04 * tex);
       let ink = ramp(v, vec3f(.035, .105, .225), vec3f(.10, .275, .47), vec3f(.46, .64, .755), paper); let w = brush(q, s, edge) * (1. - .16 * tex * smoothstep(.6, .9, fbm(q * vec2f(5., 38.)))); return mix(paper, ink, w);

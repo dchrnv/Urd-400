@@ -10,7 +10,7 @@ pub struct Paper {
 const fn p(id: &'static str, name: &'static str, note: &'static str, blind: bool, fine: f32) -> Paper { Paper { id, name, note, blind, fine } }
 
 pub static PAPERS: [Paper; 13] = [
-    p("paper", "Глянец", "фотобумага", false, 1.),
+    p("none", "Без отпечатка", "снимок без бумаги и материала", false, 1.),
     p("matte", "Матовая", "мягче чёрный, видна бумага", false, 1.),
     p("cyan", "Цианотипия", "1842: берлинская лазурь, печать на солнце", false, 1.),
     p("calotype", "Калотип", "1841: негатив на бумаге, видны волокна", true, 0.8),
@@ -31,7 +31,7 @@ pub const MIRROR: usize = 4;
 pub(crate) const BLUE: [f32; 3] = [0.04, 0.30, 0.66];
 
 impl Paper {
-    pub fn textured(&self) -> bool { !matches!(self.id, "paper" | "three") }
-    pub fn ages(&self) -> bool { !matches!(self.id, "paper" | "matte" | "platinum" | "gum") }
+    pub fn textured(&self) -> bool { !matches!(self.id, "none" | "three") }
+    pub fn ages(&self) -> bool { !matches!(self.id, "none" | "matte" | "platinum" | "gum") }
     pub fn edged(&self) -> bool { matches!(self.id, "cyan" | "ambro" | "tin" | "plate" | "platinum" | "gum") }
 }

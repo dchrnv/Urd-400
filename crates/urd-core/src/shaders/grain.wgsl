@@ -36,9 +36,11 @@ fn silver(q: vec2f, ch: i32) -> f32 {
 
 // ---- узоры сеткой. Точка берёт цвет из середины своей ячейки; издали ячейки снова складываются в снимок
 fn ton(p: vec2f) -> vec3f { return tap(t0, clamp(p / U.p[1].xy, vec2f(0.), vec2f(1.))); }
+// цвет для ячейки: больше от самого места, меньше от её середины, иначе края предметов идут ступеньками
+fn cel(m: vec2f, p: vec2f) -> vec3f { return mix(ton(m), ton(p), .75); }
 fn odd(a: i32, n: i32) -> i32 { return ((a % n) + n) % n; }
 // ячейка своего цвета пропускает больше, чужих меньше, но в среднем ровно столько, сколько было света
-fn pane(t: vec3f, ch: i32, share: vec3f) -> vec3f { let on = min(mix(vec3f(1.), 1. / share, .86), 1. / max(t, vec3f(1e-3))); var f = (1. - share * on) / (1. - share); f[ch] = on[ch]; return t * f; }
+fn pane(t: vec3f, ch: i32, share: vec3f) -> vec3f { let on = min(mix(vec3f(1.), 1. / share, .74), 1. / max(t, vec3f(1e-3))); var f = (1. - share * on) / (1. - share); f[ch] = on[ch]; return t * f; }
 // точка подсолнуха: n-я по счёту стоит на расстоянии sqrt(n), повёрнутая на n золотых углов
 fn gold(n: i32) -> f32 { return f32(u32(n) * 2654435769u) * (1. / 4294967296.); }
 fn sunflower(p: vec2f, ch: i32) -> f32 {
@@ -47,7 +49,7 @@ fn sunflower(p: vec2f, ch: i32) -> f32 {
   let a0 = gold(i32(f0)) - round(gold(i32(f0))); let a1 = gold(i32(f1)) - round(gold(i32(f1))); let det = a0 * f1 - a1 * f0; let m = floor(vec2f(t * f1 - a1 * r2, a0 * r2 - t * f0) / det);
   for (var y = -1; y < 3; y++) { for (var x = -1; x < 3; x++) {
     let n = i32(round((m.x + f32(x)) * f0 + (m.y + f32(y)) * f1)); if (n < 0) { continue; } let an = gold(n) * 6.2831853; let g = sqrt(f32(n) + .5) * vec2f(cos(an), sin(an)); let d = 1. - ton(o + g * c)[ch];
-    if (distance(q, g) < sqrt(d) * (1. + .14 * d * d * d * d)) { return 0.; }
+    if (distance(q, g) < sqrt(d) * (1. + .27 * d * d * d * d * d * d)) { return 0.; }
   } }
   return 1.;
 }
@@ -57,19 +59,19 @@ fn mesh(p: vec2f, kind: i32) -> vec3f {
     case 10: { // автохром: крашеный крахмал вразброс
       let g = p / c; let i = vec2i(floor(g)); var a = 9.; var b = 9.; var at = vec2i(0);
       for (var y = -1; y < 2; y++) { for (var x = -1; x < 2; x++) { let k = i + vec2i(x, y); let d = distance(g, vec2f(k) + rnd(k, 5).xy); if (d < a) { b = a; a = d; at = k; } else { b = min(b, d); } } }
-      return pane(ton((vec2f(at) + .5) * c), i32(rnd(at, 9).x * 2.9999), vec3f(.3333)) * select(1.05, .45, b - a < .07);
+      return pane(cel((vec2f(at) + .5) * c, p), i32(rnd(at, 9).x * 2.9999), vec3f(.3333)) * select(1.05, .45, b - a < .07);
     }
-    case 11: { let g = vec2f(.9205 * p.x + .3907 * p.y, -.3907 * p.x + .9205 * p.y) / c; let f = fract(g); let k = floor(g); let s = vec3f(.36, .32, .32); let m = (k + vec2f(.68, .5)) * c; let t = ton(vec2f(.9205 * m.x - .3907 * m.y, .3907 * m.x + .9205 * m.y)); if (f.x < .36) { return pane(t, 0, s); } return pane(t, select(2, 1, f.y < .5), s); }
-    case 12: { let i = vec2i(floor(p / c)); let k = (i.x & 1) + (i.y & 1) * 2; return pane(ton((vec2f(i) + .5) * c), select(select(1, 2, k == 3), 0, k == 0), vec3f(.25, .5, .25)); }
+    case 11: { let g = vec2f(.9205 * p.x + .3907 * p.y, -.3907 * p.x + .9205 * p.y) / c; let f = fract(g); let k = floor(g); let s = vec3f(.36, .32, .32); let m = (k + vec2f(.68, .5)) * c; let t = cel(vec2f(.9205 * m.x - .3907 * m.y, .3907 * m.x + .9205 * m.y), p); if (f.x < .36) { return pane(t, 0, s); } return pane(t, select(2, 1, f.y < .5), s); }
+    case 12: { let i = vec2i(floor(p / c)); let k = (i.x & 1) + (i.y & 1) * 2; return pane(cel((vec2f(i) + .5) * c, p), select(select(1, 2, k == 3), 0, k == 0), vec3f(.25, .5, .25)); }
     case 13: { let i = vec2i(floor(p / c)); let x = odd(i.x, 6); let y = odd(i.y, 6); // 0 красный, 1 зелёный, 2 синий: читается справа налево
       var r = array<u32, 6>(1u + (2u << 4u) + (1u << 8u) + (1u << 12u) + (0u << 16u) + (1u << 20u), 0u + (1u << 4u) + (0u << 8u) + (2u << 12u) + (1u << 16u) + (2u << 20u), 1u + (2u << 4u) + (1u << 8u) + (1u << 12u) + (0u << 16u) + (1u << 20u), 1u + (0u << 4u) + (1u << 8u) + (1u << 12u) + (2u << 16u) + (1u << 20u), 2u + (1u << 4u) + (2u << 8u) + (0u << 12u) + (1u << 16u) + (0u << 20u), 1u + (0u << 4u) + (1u << 8u) + (1u << 12u) + (2u << 16u) + (1u << 20u));
-      return pane(ton((vec2f(i) + .5) * c), i32((r[y] >> (u32(x) * 4u)) & 15u), vec3f(.2222, .5556, .2222)); }
+      return pane(cel((vec2f(i) + .5) * c, p), i32((r[y] >> (u32(x) * 4u)) & 15u), vec3f(.2222, .5556, .2222)); }
     case 14: { // соты
       let g = p / c; let rs = .8660254; let ra = round(g.y / rs); var best = 9.; var at = vec2f(0.); var id = vec2i(0);
       for (var y = -1; y < 2; y++) { let ry = ra + f32(y); let sh = .5 * f32(odd(i32(ry), 2)); let cx = round(g.x - sh); let m = vec2f(cx + sh, ry * rs); let d = distance(g, m); if (d < best) { best = d; at = m; id = vec2i(i32(cx) - (i32(ry) - odd(i32(ry), 2)) / 2, i32(ry)); } }
-      return pane(ton(at * c), odd(id.x - id.y, 3), vec3f(.3333));
+      return pane(cel(at * c, p), odd(id.x - id.y, 3), vec3f(.3333));
     }
-    case 15: { let i = vec2i(floor(p / c)); let k = ((i.x >> 1u) & 1) + ((i.y >> 1u) & 1) * 2; return pane(ton((vec2f(i) + .5) * c), select(select(1, 2, k == 3), 0, k == 0), vec3f(.25, .5, .25)); }
+    case 15: { let i = vec2i(floor(p / c)); let k = ((i.x >> 1u) & 1) + ((i.y >> 1u) & 1) * 2; return pane(cel((vec2f(i) + .5) * c, p), select(select(1, 2, k == 3), 0, k == 0), vec3f(.25, .5, .25)); }
     case 20: { return vec3f(sunflower(p, 0), sunflower(p, 1), sunflower(p, 2)); }
     case 21: { var r = vec3f(0.); let t = ton(p); for (var i = 0; i < 3; i++) { let o = U.p[1].xy * vec2f(.5, .46) + vec2f(cos(f32(i) * 2.1 + .5), sin(f32(i) * 2.1 + .5)) * c * (.55 + .3 * f32(i)); r[i] = step(1. - t[i], abs(fract(distance(p, o) / c) - .5) * 2.); } return r; }
     default: { var r = vec3f(0.); let t = ton(p); for (var i = 0; i < 3; i++) { let g = turn2(p, .32 + f32(i) * .09) / c; let y = g.y + 1.1 * sin(g.x * .115 + f32(i)) + .55 * sin(g.x * .047 + g.y * .06); r[i] = step(1. - t[i], abs(fract(y) - .5) * 2.); } return r; }
@@ -91,12 +93,12 @@ fn turn2(p: vec2f, a: f32) -> vec2f { return vec2f(cos(a) * p.x - sin(a) * p.y, 
   return vec4f(was.rgb + (a - was.rgb * f32(n)) / all, all);
 }
 
-// вид: t0 отпечаток без зерна, t1 исходный снимок, acc накопленное зерно. p4.y: сколько проб нужно, p4.z: 0 плёнка, 1 исходный
+// вид: t0 отпечаток без зерна, t1 исходный снимок, acc накопленное зерно. p4.y: сколько проб нужно, p4.z: 0 плёнка, 1 исходный, p4.w: насколько проступает узор
 @fragment fn view(v: V) -> @location(0) vec4f {
   let uv = (U.p[1].zw + (v.pos.xy - U.p[0].xy * .5) * U.p[0].z) / U.p[1].xy;
   if (any(uv < vec2f(0.)) || any(uv > vec2f(1.))) { return vec4f(U.p[5].xyz, 1.); }
   if (U.p[4].z > .5) { return vec4f(clamp(cubic(t1, uv), vec3f(0.), vec3f(1.)), 1.); }
   let g = textureLoad(acc, vec2i(v.pos.xy), 0); let need = U.p[4].y; let w = min(1., 1.12 * g.a / (g.a + need * .12 + 1e-6));
-  let c = mix(cubic(t0, uv), g.rgb, select(w, 0., need < .5)); if (U.p[6].x < .5) { return vec4f(to_srgb(c), 1.); }
+  let c = mix(cubic(t0, uv), g.rgb, select(w, 0., need < .5) * U.p[4].w); if (U.p[6].x < .5) { return vec4f(to_srgb(c), 1.); }
   let long = max(U.p[1].x, U.p[1].y); let m = material(c, uv * U.p[1].xy / long, U.p[1].xy / long); return vec4f(clamp(m, vec3f(0.), vec3f(1.)), 1.);
 }

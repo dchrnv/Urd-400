@@ -4,6 +4,7 @@
 mod app;
 mod carousel;
 mod files;
+mod history;
 mod parts;
 mod skin;
 
@@ -17,12 +18,13 @@ const HELP: &str = "Urd 400
     --mm число      фокусное расстояние от 40 до 135 (50)
     --deep число    глубина: 0 пейзаж, 1 портрет (угадывается сама)
     --focus x,y     куда навести, доли снимка от 0 до 1 (на ближнее в середине)
-    --paper имя     отпечаток: paper, matte, cyan, calotype, daguerre, albumen, ambro,
-                    tin, plate, platinum, gum, oro, three (paper)
+    --paper имя     отпечаток: none, matte, cyan, calotype, daguerre, albumen, ambro,
+                    tin, plate, platinum, gum, oro, three (none)
     --age число     возраст отпечатка от 0 до 1; так же --tex, --edge, --tilt
     --cmy г,п,ж     голубое, пурпурное, жёлтое стекло, каждое от -1 до 1
     --ev число                            экспозиция в ступенях (0)
-    --size число                          размер зерна (1 = как на плёнке)
+    --size число                          размер зерна (1 = как на плёнке; сетки сразу крупнее)
+    --mesh число                          насколько проступает сетка, от 0 до 1 (0.6)
     --no-grain                            без зерна";
 
 fn main() {
@@ -34,7 +36,7 @@ fn main() {
 }
 
 fn batch(args: &[String]) -> Result<(), String> {
-    let (mut input, mut out, mut focus, mut deep, mut r) = (None, None, None, None, urd_core::Recipe::default());
+    let (mut input, mut out, mut focus, mut deep, mut size, mut r) = (None, None, None, None, None, urd_core::Recipe::default());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut next = || it.next().ok_or_else(|| format!("после {a} нужно значение"));
@@ -49,14 +51,15 @@ fn batch(args: &[String]) -> Result<(), String> {
             "--focus" => { let v = list(next()?)?; if v.len() != 2 { return Err("--focus ждёт два числа: x,y".into()); } focus = Some((v[0].clamp(0., 1.), v[1].clamp(0., 1.))); }
             "--cmy" => { let v = list(next()?)?; r.cmy = v.try_into().map_err(|_| "--cmy ждёт три числа")?; r.cmy = r.cmy.map(|c: f32| c.clamp(-1., 1.)); }
             "--ev" => r.ev = next()?.parse().map_err(|_| "экспозиция должна быть числом")?,
-            "--size" => r.grain_size = next()?.parse::<f32>().map_err(|_| "размер зерна должен быть числом")?.clamp(0.5, 60.),
+            "--size" => size = Some(next()?.parse::<f32>().map_err(|_| "размер зерна должен быть числом")?.clamp(0.5, 60.)),
+            "--mesh" => r.mesh = number(next()?, 0., 1.)?,
             "--no-grain" => r.grain = false,
             _ if a.starts_with("--") => return Err(format!("не знаю параметра {a}")),
             _ => input = Some(a),
         }
     }
     let (input, out) = (input.ok_or("не указан снимок")?, out.ok_or("не указан файл для результата")?);
-    let img = files::open(input.as_ref())?;
+    r.grain_size = size.unwrap_or(urd_core::FILMS[r.film].home()); let img = files::open(input.as_ref())?;
     let engine = pollster::block_on(urd_core::Engine::headless())?;
     let photo = engine.load(&img, 8192);
     if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; r.deep = deep.unwrap_or(d.scene); println!("{}", if r.deep < 0.25 { "Пейзаж" } else if r.deep > 0.75 { "Портрет" } else { "Между пейзажем и портретом" }); engine.attach(&photo, std::sync::Arc::new(d)); }
