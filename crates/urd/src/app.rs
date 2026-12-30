@@ -19,7 +19,7 @@ struct App {
 }
 
 pub fn run(first: Option<PathBuf>) -> eframe::Result {
-    let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Urd 400").with_app_id("urd-400").with_inner_size([1280., 820.]).with_min_inner_size([720., 480.]), renderer: eframe::Renderer::Wgpu, ..Default::default() };
+    let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Urd 400").with_app_id("urd-400").with_icon(eframe::icon_data::from_png_bytes(include_bytes!("icon.png")).unwrap_or_default()).with_inner_size([1280., 820.]).with_min_inner_size([720., 480.]), renderer: eframe::Renderer::Wgpu, ..Default::default() };
     eframe::run_native("Urd 400", opt, Box::new(move |cc| {
         let target = cc.wgpu_render_state.clone().ok_or("нет доступа к видеокарте")?;
         let worn = skin::last(); SKINS[worn].wear(&cc.egui_ctx); let (tx, rx) = channel();

@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/mark.svg" alt="Три стекла: голубое, пурпурное, жёлтое" width="96" />
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/icon.svg" />
+  <img src="docs/mark.svg" alt="Нимб Урд: три кольца света, голубое, пурпурное и жёлтое" width="128" />
+</picture>
 
 # Urd 400
 
