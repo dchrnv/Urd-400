@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 pub const KINDS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "tif", "tiff"];
 /// Размер маленькой картинки для плитки
 pub const SMALL: (u32, u32) = (216, 160);
+/// Какая доля лишнего срезается сверху: лица обычно в верхней части
+pub const TOP: f32 = 0.32;
 
 /// Снимок с диска, уже повёрнутый так, как его держала камера
 pub fn open(path: &Path) -> Result<RgbaImage, String> {
@@ -30,7 +32,7 @@ pub fn save(img: &RgbaImage, path: &Path) -> Result<(), String> {
 /// Снимок для плитки: заполняет её целиком, лишнее обрезано
 pub fn small(img: &RgbaImage) -> RgbaImage {
     let ((w, h), (a, b)) = (img.dimensions(), SMALL); let k = (a as f32 / w as f32).max(b as f32 / h as f32); let (nw, nh) = (((w as f32 * k).ceil() as u32).max(a), ((h as f32 * k).ceil() as u32).max(b));
-    let t = image::imageops::thumbnail(img, nw, nh); image::imageops::crop_imm(&t, (nw - a) / 2, (nh - b) * 32 / 100, a, b).to_image()
+    let t = image::imageops::thumbnail(img, nw, nh); image::imageops::crop_imm(&t, (nw - a) / 2, ((nh - b) as f32 * TOP) as u32, a, b).to_image()
 }
 
 /// Снимки из той же папки, по имени

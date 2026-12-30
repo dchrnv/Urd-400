@@ -1,11 +1,16 @@
-//! Движок Urd 400. Снимок проявляется на видеокарте: свет, плёнка, отпечаток, зёрна.
+//! Движок Urd 400. Снимок проявляется на видеокарте в четыре шага: сцена, объектив, узор, отпечаток.
 //! Окна здесь нет: одним и тем же движком пользуются программа, командная строка и будущая сборка для Android.
 
+pub mod depth;
 mod film;
+mod lens;
+mod paper;
 pub use film::{Crystal, FILMS, Film};
+pub use lens::{LENSES, Lens};
+pub use paper::{MIRROR, PAPERS, Paper};
 pub use wgpu;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}};
 use wgpu::TextureFormat as F;
 
 /// Длинная сторона узкого кадра, мкм
@@ -20,17 +25,51 @@ type Data = [[f32; 4]; 20];
 
 struct Tex { view: wgpu::TextureView, raw: wgpu::Texture, w: u32, h: u32 }
 
-struct Pipes { linear: wgpu::RenderPipeline, copy: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, high: wgpu::RenderPipeline, film: wgpu::RenderPipeline, grain: wgpu::RenderPipeline, view: wgpu::RenderPipeline }
+struct Pipes { linear: wgpu::RenderPipeline, copy: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, high: wgpu::RenderPipeline, film: wgpu::RenderPipeline, grain: wgpu::RenderPipeline, view: wgpu::RenderPipeline,
+    three: wgpu::RenderPipeline, split: wgpu::RenderPipeline, down: wgpu::RenderPipeline, grow: wgpu::RenderPipeline, pack: wgpu::RenderPipeline, far: wgpu::RenderPipeline, near: wgpu::RenderPipeline, join: wgpu::RenderPipeline, over: wgpu::RenderPipeline, glass: wgpu::RenderPipeline }
 
 pub struct Engine { device: wgpu::Device, queue: wgpu::Queue, layout: wgpu::BindGroupLayout, sampler: wgpu::Sampler, pipes: Pipes, blank: Tex }
 
 /// Загруженный снимок
-pub struct Photo { srgb: Tex, linear: Tex, pub w: u32, pub h: u32 }
+pub struct Photo { srgb: Tex, linear: Tex, depth: OnceLock<Arc<depth::Depth>>,
+    /// силуэт для последней точки наводки
+    relief: Mutex<Option<(u32, Arc<Tex>)>>, pub w: u32, pub h: u32 }
+impl Photo { pub fn depth(&self) -> Option<&Arc<depth::Depth>> { self.depth.get() } }
+
+/// Свет, прошедший через объектив
+pub struct Scene { tex: Option<Tex> }
 
 /// Рецепт: всё, что пользователь выбрал
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Recipe { pub film: usize, pub ev: f32, pub grain: bool, pub grain_size: f32 }
-impl Default for Recipe { fn default() -> Self { Recipe { film: 1, ev: 0., grain: true, grain_size: 1. } } }
+pub struct Recipe {
+    /// сцена: экспозиция в ступенях и три цветных стекла, от -1 до 1
+    pub ev: f32, pub cmy: [f32; 3],
+    /// объектив; None: снимок как есть
+    pub lens: Option<usize>,
+    /// диафрагма: 0 закрыта, 1 открыта до конца
+    pub open: f32,
+    /// куда навели: место на снимке и его глубина
+    pub focus: [f32; 3],
+    /// фокусное расстояние, мм; снято на 50
+    pub mm: f32,
+    /// узор
+    pub film: usize, pub grain: bool, pub grain_size: f32,
+    /// отпечаток: материал, фактура, возраст, край, наклон
+    pub paper: usize, pub tex: f32, pub age: f32, pub edge: f32, pub tilt: f32,
+}
+impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, focus: [0.5, 0.5, 0.8], mm: 50., film: 1, grain: true, grain_size: 1., paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
+impl Recipe {
+    /// Что на самом деле в камере: старый способ приносит свою эмульсию, трём пластинкам нужен цвет
+    fn film(&self) -> Film {
+        let f = FILMS[self.film]; let p = &PAPERS[self.paper];
+        if p.blind { if f.is_mesh() { return f; } Film { mono: true, pan: paper::BLUE, ..if f.mono { f } else { FILMS[1] } } } else if self.paper == paper::THREE && f.mono { FILMS[3] } else { f }
+    }
+    fn radius(&self) -> f32 { let f = self.film(); f.crystal_radius() * self.grain_size * if f.is_mesh() { 1. } else { PAPERS[self.paper].fine } }
+    /// Всё, от чего зависит объектив: пока оно то же, проходить стекло заново не нужно
+    pub fn glass(&self) -> Option<(usize, [u32; 5])> { self.lens.map(|l| (l, [self.open, self.mm, self.focus[0], self.focus[1], self.focus[2]].map(f32::to_bits))) }
+    /// Всё, от чего зависит отпечаток без зерна
+    pub fn tone(&self) -> (usize, bool, bool, [u32; 5]) { (self.film, PAPERS[self.paper].blind, self.paper == paper::THREE, [self.ev, self.cmy[0], self.cmy[1], self.cmy[2], if self.paper == paper::THREE { self.age } else { 0. }].map(f32::to_bits)) }
+}
 
 /// Отпечаток без зерна: по нему раскладываются кристаллы
 pub struct Print { tone: Tex, id: u64 }
@@ -40,7 +79,7 @@ pub struct Print { tone: Tex, id: u64 }
 pub struct Look { pub x: f32, pub y: f32, pub um: f32 }
 
 /// Картинка на экране. Зерно накапливается от кадра к кадру: снимок допроявляется на глазах
-pub struct Screen { acc: [Tex; 2], out: Tex, cur: usize, count: u32, key: Option<(u64, Look, Recipe, u32, [u32; 4])>, pub w: u32, pub h: u32,
+pub struct Screen { acc: [Tex; 2], out: Tex, cur: usize, count: u32, key: Option<(u64, Look, Recipe, u32, [u32; 4])>, dress: Option<[f32; 4]>, pub w: u32, pub h: u32,
     /// цвет поля вокруг снимка
     pub bench: [f32; 4] }
 impl Screen { pub fn view(&self) -> &wgpu::TextureView { &self.out.view } }
@@ -58,7 +97,7 @@ impl Engine {
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("urd"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let common = include_str!("shaders/common.wgsl");
         let module = |name, text: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(format!("{common}\n{text}").into()) });
-        let (prep, film, grain) = (module("prep", include_str!("shaders/prep.wgsl")), module("film", include_str!("shaders/film.wgsl")), module("grain", include_str!("shaders/grain.wgsl")));
+        let (prep, film, grain) = (module("prep", include_str!("shaders/prep.wgsl")), module("film", include_str!("shaders/film.wgsl")), module("grain", concat!(include_str!("shaders/grain.wgsl"), "\n", include_str!("shaders/print.wgsl")))); let lens = module("lens", include_str!("shaders/lens.wgsl"));
         let pipe = |m: &wgpu::ShaderModule, entry: &str, format| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry), layout: Some(&pl),
             vertex: wgpu::VertexState { module: m, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
@@ -66,7 +105,8 @@ impl Engine {
             fragment: Some(wgpu::FragmentState { module: m, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
             multiview_mask: None, cache: None,
         });
-        let pipes = Pipes { linear: pipe(&prep, "linear", WORK), copy: pipe(&prep, "copy", WORK), blur: pipe(&prep, "blur", WORK), high: pipe(&prep, "high", WORK), film: pipe(&film, "film", WORK), grain: pipe(&grain, "grain", ACC), view: pipe(&grain, "view", OUT) };
+        let pipes = Pipes { linear: pipe(&prep, "linear", WORK), copy: pipe(&prep, "copy", WORK), blur: pipe(&prep, "blur", WORK), high: pipe(&prep, "high", WORK), film: pipe(&film, "film", WORK), grain: pipe(&grain, "grain", ACC), view: pipe(&grain, "view", OUT),
+            three: pipe(&prep, "three", WORK), split: pipe(&lens, "split", WORK), down: pipe(&lens, "down", WORK), grow: pipe(&lens, "grow", WORK), pack: pipe(&lens, "pack", WORK), far: pipe(&lens, "far", WORK), near: pipe(&lens, "near", WORK), join: pipe(&lens, "join", WORK), over: pipe(&lens, "over", WORK), glass: pipe(&lens, "glass", WORK) };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let blank = make(&device, 1, 1, WORK);
         Engine { device, queue, layout, sampler, pipes, blank }
@@ -113,51 +153,94 @@ impl Engine {
         b
     }
 
-    pub fn load(&self, img: &image::RgbaImage) -> Photo {
-        let most = self.device.limits().max_texture_dimension_2d.min(8192); let (w, h) = img.dimensions();
+    /// `most`: длинная сторона, больше которой снимок уменьшается
+    pub fn load(&self, img: &image::RgbaImage, most: u32) -> Photo {
+        let most = self.device.limits().max_texture_dimension_2d.min(most); let (w, h) = img.dimensions();
         let small; let img = if w.max(h) > most { let k = most as f32 / w.max(h) as f32; small = image::imageops::resize(img, (w as f32 * k) as u32, (h as f32 * k) as u32, image::imageops::FilterType::Lanczos3); &small } else { img };
         let (w, h) = img.dimensions(); let srgb = self.target(w, h, F::Rgba8Unorm);
         self.queue.write_texture(srgb.raw.as_image_copy(), img, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         let linear = self.target(w, h, WORK); self.draw(&self.pipes.linear, &linear, &[[0.; 4]; 20], &[&srgb], None, true);
-        Photo { srgb, linear, w, h }
+        Photo { srgb, linear, depth: OnceLock::new(), relief: Mutex::new(None), w, h }
+    }
+
+    /// Приложить к снимку его карту глубины. Без неё объектив меняет только цвет и края
+    pub fn attach(&self, photo: &Photo, d: Arc<depth::Depth>) { let _ = photo.depth.set(d); }
+
+    /// Глубина в красном, силуэт в зелёном, силуэт с запасом в синем
+    fn relief(&self, d: &depth::Depth, zf: f32) -> Tex {
+        let t = self.target(d.w as u32, d.h as u32, F::Rgba8Unorm); let px: Vec<u8> = d.z.iter().zip(d.figure(zf)).flat_map(|(z, m)| [(z * 255.).round() as u8, m[0], m[1], 255]).collect();
+        self.queue.write_texture(t.raw.as_image_copy(), &px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.w * 4), rows_per_image: None }, wgpu::Extent3d { width: t.w, height: t.h, depth_or_array_layers: 1 }); t
+    }
+
+    fn halves(&self, t: &Tex, times: u32) -> Vec<Tex> { let mut v: Vec<Tex> = vec![]; for _ in 0..times { let a = v.last().unwrap_or(t); if a.w.max(a.h) < 3 { break; } let d = self.target(a.w.div_ceil(2), a.h.div_ceil(2), WORK); self.draw(&self.pipes.down, &d, &[[0.; 4]; 20], &[a], None, true); v.push(d); } v }
+
+    /// Пропустить свет через объектив
+    pub fn expose(&self, photo: &Photo, r: &Recipe) -> Scene {
+        let Some(l) = r.lens.map(|i| &LENSES[i]) else { return Scene { tex: None } }; let (w, h) = (photo.w, photo.h); let long = w.max(h) as f32; let mut shot = None;
+        if let Some(d) = photo.depth.get() {
+            let zf = r.focus[2]; let depth = {
+                let mut held = photo.relief.lock().unwrap_or_else(|e| e.into_inner());
+                match &*held { Some((k, t)) if *k == zf.to_bits() => t.clone(), _ => { let t = Arc::new(self.relief(d, zf)); *held = Some((zf.to_bits(), t.clone())); t } }
+            }; let depth = &*depth; let k = r.mm / 50.; let grown = (1. / k).max(1.); let most = long * 0.062 * l.blur * (l.f / l.stop(r.open)).powf(0.8); let mut p: Data = [[0.; 4]; 20];
+            p[0] = [zf, most, k, grown]; p[1] = [r.focus[0], r.focus[1], w as f32, h as f32]; p[2] = [l.cat * (0.25 + 0.75 * r.open), l.rim, l.blades, l.bend]; p[3] = [200., r.open, 0., 0.];
+            // фон без предмета: и цвет, и глубина
+            let fill = |mode: f32| { let mut q = p; q[4][0] = mode; let base = self.target(w, h, WORK); self.draw(&self.pipes.split, &base, &q, &[&photo.linear, depth], None, true); let mut up = self.halves(&base, 14); up.insert(0, base); let mut full = up.pop().expect("хотя бы один слой");
+                while let Some(fine) = up.pop() { let t = self.target(fine.w, fine.h, WORK); self.draw(&self.pipes.grow, &t, &q, &[&fine, &full], None, true); full = t; } full };
+            let bg = { let (c, z) = (fill(0.), fill(1.)); let t = self.target(w, h, WORK); self.draw(&self.pipes.pack, &t, &p, &[&c, &z], None, true); t };
+            // большие кружки считаются по уменьшенному снимку: проб хватает, а края у них и так мягкие
+            let level = |r: f32| (r / 22.).log2().ceil().clamp(1., 5.) as u32; let n = level(most * zf.max(1. - zf)); let small = self.halves(&bg, n); let small = small.last().unwrap_or(&bg);
+            let far = self.target(small.w, small.h, WORK); self.draw(&self.pipes.far, &far, &p, &[small], None, true);
+            let joined = self.target(w, h, WORK); self.draw(&self.pipes.join, &joined, &p, &[&photo.linear, depth, &bg, &far], None, true);
+            let close = (1. - zf - 0.03).max(0.) * most; shot = Some(if close > 2. && zf < 0.92 {
+                let front = self.target(w, h, WORK); self.draw(&self.pipes.pack, &front, &p, &[&photo.linear, depth], None, true); let small = self.halves(&front, level(close)); let small = small.last().unwrap_or(&front);
+                p[3][2] = close; let near = self.target(small.w, small.h, WORK); self.draw(&self.pipes.near, &near, &p, &[small], None, true); let t = self.target(w, h, WORK); self.draw(&self.pipes.over, &t, &p, &[&joined, &near], None, true); t
+            } else { joined });
+        }
+        let cur = shot.as_ref().unwrap_or(&photo.linear); let hi = self.target((w / 2).max(8), (h / 2).max(8), WORK); let mut p: Data = [[0.; 4]; 20]; p[0] = [0.45, 2., 0., 0.]; self.draw(&self.pipes.high, &hi, &p, &[cur], None, true);
+        let (b, g1, g2) = (self.blur(cur, long * 0.0028), self.blur(&hi, long * 0.006 / 2.), self.blur(&hi, long * 0.028 / 2.));
+        p[0] = [l.ca, l.glow, l.vig, l.veil]; p[1] = [l.tint[0], l.tint[1], l.tint[2], l.con]; p[2] = [l.sat, l.mic, l.soft, r.open]; let t = self.target(w, h, WORK); self.draw(&self.pipes.glass, &t, &p, &[cur, &b, &g1, &g2], None, true); Scene { tex: Some(t) }
     }
 
     /// Проявить и напечатать, пока без зерна
-    pub fn develop(&self, photo: &Photo, r: &Recipe) -> Print {
-        let f = &FILMS[r.film]; let long = photo.w.max(photo.h) as f32; let um = FRAME_UM / long;
-        let soft; let cur = if f.mtf / um > 0.38 { soft = self.blur(&photo.linear, f.mtf / um); &soft } else { &photo.linear };
+    pub fn develop(&self, photo: &Photo, scene: &Scene, r: &Recipe) -> Print {
+        let light = scene.tex.as_ref().unwrap_or(&photo.linear); let three; let light = if r.paper == paper::THREE {
+            let (a, mut p) = (0.0016 + 0.010 * r.age, [[0.; 4]; 20]); p[0] = [a, -a * 0.45, -a * 0.7, a * 0.8]; p[1] = [1. + a * 0.4, 1. - a * 0.5, 0., 0.]; three = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.three, &three, &p, &[light], None, true); &three
+        } else { light };
+        let f = &r.film(); let long = photo.w.max(photo.h) as f32; let um = FRAME_UM / long;
+        let soft; let cur = if f.mtf / um > 0.38 { soft = self.blur(light, f.mtf / um); &soft } else { light };
         let hi = self.target((photo.w / 2).max(8), (photo.h / 2).max(8), WORK); let mut p: Data = [[0.; 4]; 20]; p[0] = [0.86, 5., 0., 0.];
         self.draw(&self.pipes.high, &hi, &p, &[cur], None, true);
         let (h1, h2, ed) = (self.blur(&hi, long * 0.0055 / 2.), self.blur(&hi, long * 0.016 / 2.), self.blur(cur, (long * 0.0016).max(0.8)));
-        let tone = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.film, &tone, &f.params(r.ev), &[cur, &h1, &h2, &ed], None, true);
+        let tone = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.film, &tone, &f.params(r.ev, r.cmy), &[cur, &h1, &h2, &ed], None, true);
         Print { tone, id: NEXT.fetch_add(1, Ordering::Relaxed) }
     }
 
-    pub fn screen(&self, w: u32, h: u32) -> Screen { Screen { acc: [self.target(w, h, ACC), self.target(w, h, ACC)], out: self.target(w, h, OUT), cur: 0, count: 0, key: None, w, h, bench: [0.082, 0.082, 0.082, 1.] } }
+    pub fn screen(&self, w: u32, h: u32) -> Screen { Screen { acc: [self.target(w, h, ACC), self.target(w, h, ACC)], out: self.target(w, h, OUT), cur: 0, count: 0, key: None, dress: None, w, h, bench: [0.082, 0.082, 0.082, 1.] } }
 
     fn frame(photo: &Photo) -> [f32; 2] { let k = FRAME_UM / photo.w.max(photo.h) as f32; [photo.w as f32 * k, photo.h as f32 * k] }
     fn need(um: f32, r: f32) -> u32 { (5. * (um / r).powi(2)).clamp(24., MOST as f32) as u32 }
 
     /// Одна порция работы. Возвращает долю готовности: 1.0 значит, что снимок проявился
     pub fn show(&self, s: &mut Screen, photo: &Photo, print: &Print, r: &Recipe, look: Look, original: bool, portion: u32) -> f32 {
-        let f = &FILMS[r.film]; let rad = f.crystal_radius() * r.grain_size; let need = if r.grain && !original { Self::need(look.um, rad) } else { 0 };
-        let key = Some((print.id, look, *r, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
-        if !fresh && s.count >= need { return 1.; }
+        let f = &r.film(); let rad = r.radius(); let need = if r.grain && !original { Self::need(look.um, if f.is_mesh() { rad * 0.3 } else { rad }) } else { 0 };
+        // фактура ложится поверх готовых зёрен, заново их набирать незачем
+        let dress = Some([r.tex, r.age, r.edge, r.tilt]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., ..*r }, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
+        if !fresh && worn && s.count >= need { return 1.; }
         let fr = Self::frame(photo); let cs = 4. * rad; let (cx, cy) = (look.x * fr[0], look.y * fr[1]); let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
         let mut p: Data = [[0.; 4]; 20]; p[0] = [s.w as f32, s.h as f32, look.um, rad]; p[1] = [fr[0], fr[1], cx, cy];
-        p[2] = [cx - ix * cs, cy - iy * cs, cs, match f.crystal { Crystal::Cubic => 0., Crystal::Tablet => 1., Crystal::DyeCloud => 2. }];
-        p[4] = [if f.mono { 0. } else { 1. }, need as f32, original as u32 as f32, 0.]; p[5] = s.bench;
+        p[2] = [cx - ix * cs, cy - iy * cs, cs, f.crystal.code()];
+        p[4] = [if f.mono { 0. } else { 1. }, need as f32, original as u32 as f32, 0.]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7][0] = r.tilt;
         if s.count < need {
             let n = portion.clamp(1, need - s.count); p[3] = [ix, iy, n as f32, s.count as f32];
             self.draw(&self.pipes.grain, &s.acc[1 - s.cur], &p, &[&print.tone], Some(&s.acc[s.cur]), true); s.cur = 1 - s.cur; s.count += n;
         }
         self.draw(&self.pipes.view, &s.out, &p, &[&print.tone, &photo.srgb], Some(&s.acc[s.cur]), true);
-        if need == 0 { 1. } else { s.count as f32 / need as f32 }
+        if need == 0 { 1. } else { (s.count as f32 / need as f32).min(1.) }
     }
 
     /// Готовый снимок в полном размере, плитками. `progress` получает долю готового и может остановить работу, вернув false
     pub fn render(&self, photo: &Photo, r: &Recipe, mut progress: impl FnMut(f32) -> bool) -> Option<image::RgbaImage> {
-        const T: u32 = 512; let print = self.develop(photo, r); let (w, h) = (photo.w, photo.h); let mut out = image::RgbaImage::new(w, h);
+        const T: u32 = 512; let print = self.develop(photo, &self.expose(photo, r), r); let (w, h) = (photo.w, photo.h); let mut out = image::RgbaImage::new(w, h);
         let um = FRAME_UM / w.max(h) as f32; let (nx, ny) = (w.div_ceil(T), h.div_ceil(T)); let mut s = self.screen(T, T);
         for ty in 0..ny { for tx in 0..nx {
             let (x0, y0) = (tx * T, ty * T); let look = Look { x: (x0 + T / 2) as f32 / w as f32, y: (y0 + T / 2) as f32 / h as f32, um };

@@ -2,9 +2,10 @@
 
 Сам движок, шейдеры и числа плёнок написаны для этого проекта. Ниже то, чем он пользуется.
 
-## Метод
+## Методы
 
 - Снимок из зёрен: A. Newson, J. Delon, B. Galerne, «A Stochastic Film Grain Model for Resolution-Independent Rendering», Computer Graphics Forum, 2017. Взята идея из статьи, код авторов не использован.
+- Уточнение края силуэта: K. He, J. Sun, X. Tang, «Guided Image Filtering», ECCV, 2010. Реализация своя.
 
 ## Главные библиотеки
 
@@ -235,3 +236,7 @@
 ## Названия
 
 Названия плёнок и фирм принадлежат их владельцам. Проект с ними не связан, плёнки здесь имитации.
+
+## Модель глубины
+
+- MiDaS v2.1 small, Intel ISL, лицензия [MIT](crates/urd-core/data/LICENSE-MiDaS.txt), https://github.com/isl-org/MiDaS. Веса в `crates/urd-core/data/depth.bin`, приведены к одному байту на число; выполняющий их код свой.

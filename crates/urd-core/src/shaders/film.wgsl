@@ -6,6 +6,7 @@ fn s01(t: f32, k0: f32, k1: f32) -> f32 { return sp(k0 * t) / k0 - sp(k1 * (t - 
 @fragment fn film(v: V) -> @location(0) vec4f {
   let mono = U.p[0].w > .5;
   var c = max(tap(t0, v.uv), vec3f(0.));
+  if (U.p[0].w > 1.5) { return vec4f(min(c * pow(vec3f(10.), vec3f(U.p[2].w) - U.p[16].xyz), vec3f(1.)), 1.); }   // без плёнки: только свет
   // свет прошёл эмульсию, отразился от подложки и вернулся: сначала красный, потом рыжий
   let h1 = dot(tap(t1, v.uv), LW); let h2 = dot(tap(t2, v.uv), LW); let hal = U.p[4].w;
   if (mono) { c += hal * .35 * (h1 + h2); } else { c += hal * vec3f(h1 * .55 + h2 * .65, h1 * .20 + h2 * .10, h1 * .03); }

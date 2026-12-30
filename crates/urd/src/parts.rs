@@ -24,12 +24,14 @@ pub fn word(ui: &Ui, s: &Skin, at: Pos2, text: &str, live: bool) -> (Response, f
 }
 
 #[derive(Clone, Copy)]
-pub enum Icon { Scene, Grain }
+pub enum Icon { Scene, Lens, Grain, Print }
 impl Icon {
     fn draw(self, p: &Painter, o: Pos2, c: Color32) {
         let k = Stroke::new(1.4, c); let at = |x: f32, y: f32| o + vec2(x, y); let line = |v: Vec<Pos2>| { p.add(Shape::line(v, k)); };
         match self {
             Icon::Scene => { p.rect_stroke(Rect::from_min_max(at(2., 3.), at(22., 20.)), 0., k, egui::StrokeKind::Middle); line(vec![at(2., 16.), at(8., 10.5), at(12.5, 14.5), at(15.5, 12.), at(22., 17.)]); p.circle_stroke(at(17., 7.8), 1.5, k); }
+            Icon::Lens => { p.circle_stroke(at(12., 11.5), 9.2, k); for i in 0..6 { let f = |a: f32, r: f32| { let a = a.to_radians(); at(12. + r * a.cos(), 11.5 + r * a.sin()) }; let a = i as f32 * 60.; line(vec![f(a, 9.2), f(a + 100., 4.6)]); } }
+            Icon::Print => { line(vec![at(5., 2.5), at(15., 2.5), at(19.5, 7.), at(19.5, 21.), at(5., 21.), at(5., 2.5)]); line(vec![at(15., 2.5), at(15., 7.), at(19.5, 7.)]); line(vec![at(8., 17.), at(11., 12.5), at(13.5, 15.), at(16.5, 11.5)]); }
             Icon::Grain => for (x, y, r) in [(7.8, 7.2, 4.9), (17., 11.6, 4.5), (8.6, 17.2, 4.)] { p.add(Shape::closed_line((0..6).map(|i| { let a = (i as f32 * 60. + 30.).to_radians(); at(x + r * a.cos(), y + r * a.sin()) }).collect(), k)); },
         }
     }
@@ -78,4 +80,9 @@ pub fn sample(ui: &mut Ui, now: &Skin, s: &Skin, on: bool) -> Response {
     p.rect_filled(r, 0., s.field); p.hline(r.left() + 14.0..=r.right() - 60., r.center().y, Stroke::new(1., s.mute)); cut(p, r.left() + 14., r.center().y, 90., 2.6, s.accent); p.text(pos2(r.right() - 14., r.center().y), Align2::RIGHT_CENTER, "Aa", s.body(), s.text); p.rect_stroke(r, 0., Stroke::new(1., now.line), egui::StrokeKind::Inside);
     let t = p.text(pos2(r.left(), r.bottom() + 6.), Align2::LEFT_TOP, s.name, now.body(), if on || resp.hovered() { now.text } else { now.soft }); if on { cut(p, t.left() - 2., t.bottom() + 2., t.width() + 14., 2.4, now.accent); }
     focus(ui, now, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::RadioButton, true, on, s.name)); resp
+}
+
+/// Метка резкости: четыре уголка вокруг точки
+pub fn aim(p: &Painter, at: Pos2, a: f32) {
+    let (r, n) = (17., 6.); for (c, w) in [(Color32::from_black_alpha((a * 150.) as u8), 3.5), (Color32::from_white_alpha((a * 255.) as u8), 1.5)] { for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] { let o = at + vec2(x * r, y * r); p.add(Shape::line(vec![o - vec2(x * n, 0.), o, o - vec2(0., y * n)], Stroke::new(w, c))); } }
 }

@@ -39,7 +39,7 @@ impl Skin {
             v.window_stroke = Stroke::new(1., self.line); v.window_corner_radius = CornerRadius::ZERO; v.menu_corner_radius = CornerRadius::ZERO; v.window_shadow = Shadow::NONE; v.popup_shadow = Shadow::NONE;
             v.selection.bg_fill = self.accent; v.selection.stroke = Stroke::new(1., self.field);
             for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.corner_radius = CornerRadius::ZERO; w.bg_stroke = Stroke::NONE; w.expansion = 0.; }
-            s.spacing.item_spacing = vec2(8., 8.); for f in s.text_styles.values_mut() { f.size = self.body().size; }
+            s.always_scroll_the_only_direction = true; s.spacing.item_spacing = vec2(8., 8.); for f in s.text_styles.values_mut() { f.size = self.body().size; }
         });
     }
 }

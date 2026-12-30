@@ -9,7 +9,16 @@ mod skin;
 const HELP: &str = "Urd 400
   urd [снимок]                                      открыть окно
   urd снимок --out готовый.jpg [настройки]          проявить без окна
-    --film tmax100|trix|delta|portra800   плёнка (trix)
+    --film имя      узор: tmax100, trix, delta, portra800, autochrome, dufay, bayer,
+                    xtrans, honey, quad, sunflower, rings, waves (trix)
+    --lens имя      объектив: plain, summicron, helios, petzval, trioplan и другие
+    --open число    диафрагма от 0 (закрыта) до 1 (0.8)
+    --mm число      фокусное расстояние от 40 до 135 (50)
+    --focus x,y     куда навести, доли снимка от 0 до 1 (на ближнее в середине)
+    --paper имя     отпечаток: paper, matte, cyan, calotype, daguerre, albumen, ambro,
+                    tin, plate, platinum, gum, oro, three (paper)
+    --age число     возраст отпечатка от 0 до 1; так же --tex, --edge, --tilt
+    --cmy г,п,ж     голубое, пурпурное, жёлтое стекло, каждое от -1 до 1
     --ev число                            экспозиция в ступенях (0)
     --size число                          размер зерна (1 = как на плёнке)
     --no-grain                            без зерна";
@@ -23,15 +32,21 @@ fn main() {
 }
 
 fn batch(args: &[String]) -> Result<(), String> {
-    let (mut input, mut out, mut r) = (None, None, urd_core::Recipe::default());
+    let (mut input, mut out, mut focus, mut r) = (None, None, None, urd_core::Recipe::default());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut next = || it.next().ok_or_else(|| format!("после {a} нужно значение"));
         match a.as_str() {
             "--out" => out = Some(next()?),
             "--film" => { let id = next()?; r.film = urd_core::FILMS.iter().position(|f| f.id == id).ok_or_else(|| format!("нет плёнки «{id}»"))?; }
+            "--lens" => { let id = next()?; r.lens = Some(urd_core::LENSES.iter().position(|f| f.id == id).ok_or_else(|| format!("нет объектива «{id}»"))?); }
+            "--paper" => { let id = next()?; r.paper = urd_core::PAPERS.iter().position(|f| f.id == id).ok_or_else(|| format!("нет отпечатка «{id}»"))?; }
+            "--mm" => r.mm = number(next()?, 40., 135.)?,
+            "--open" => r.open = number(next()?, 0., 1.)?, "--tex" => r.tex = number(next()?, 0., 1.)?, "--age" => r.age = number(next()?, 0., 1.)?, "--edge" => r.edge = number(next()?, 0., 1.)?, "--tilt" => r.tilt = number(next()?, 0., 1.)?,
+            "--focus" => { let v = list(next()?)?; if v.len() != 2 { return Err("--focus ждёт два числа: x,y".into()); } focus = Some((v[0].clamp(0., 1.), v[1].clamp(0., 1.))); }
+            "--cmy" => { let v = list(next()?)?; r.cmy = v.try_into().map_err(|_| "--cmy ждёт три числа")?; r.cmy = r.cmy.map(|c: f32| c.clamp(-1., 1.)); }
             "--ev" => r.ev = next()?.parse().map_err(|_| "экспозиция должна быть числом")?,
-            "--size" => r.grain_size = next()?.parse::<f32>().map_err(|_| "размер зерна должен быть числом")?.clamp(0.5, 8.),
+            "--size" => r.grain_size = next()?.parse::<f32>().map_err(|_| "размер зерна должен быть числом")?.clamp(0.5, 60.),
             "--no-grain" => r.grain = false,
             _ if a.starts_with("--") => return Err(format!("не знаю параметра {a}")),
             _ => input = Some(a),
@@ -40,7 +55,11 @@ fn batch(args: &[String]) -> Result<(), String> {
     let (input, out) = (input.ok_or("не указан снимок")?, out.ok_or("не указан файл для результата")?);
     let img = files::open(input.as_ref())?;
     let engine = pollster::block_on(urd_core::Engine::headless())?;
-    let photo = engine.load(&img);
+    let photo = engine.load(&img, 8192);
+    if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; engine.attach(&photo, std::sync::Arc::new(d)); }
     let done = engine.render(&photo, &r, |k| { eprint!("\rПроявляю: {:.0} %", k * 100.); true }).ok_or("остановлено")?;
     eprintln!(); files::save(&done, out.as_ref())
 }
+
+fn number(s: &str, lo: f32, hi: f32) -> Result<f32, String> { s.replace(',', ".").parse::<f32>().map(|v| v.clamp(lo, hi)).map_err(|_| format!("«{s}» не число")) }
+fn list(s: &str) -> Result<Vec<f32>, String> { s.split(',').map(|v| v.trim().parse().map_err(|_| format!("«{v}» не число"))).collect() }
