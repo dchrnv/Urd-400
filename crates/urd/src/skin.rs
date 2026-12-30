@@ -6,7 +6,8 @@ pub struct Skin {
     pub id: &'static str, pub name: &'static str,
     pub field: Color32, pub line: Color32,
     pub text: Color32, pub soft: Color32, pub mute: Color32,
-    pub accent: Color32, pub light: bool,
+    /// `mark`: риска ползунка и сдвиг от середины
+    pub accent: Color32, pub mark: Color32, pub light: bool,
     /// тонкий шрифт и заголовки курсивом
     pub fine: bool,
 }
@@ -14,10 +15,10 @@ pub struct Skin {
 const fn c(x: u32) -> Color32 { Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8) }
 
 pub static SKINS: [Skin; 4] = [
-    Skin { id: "stal", name: "Вороная сталь", field: c(0x1a1c1e), line: c(0x4a545f), text: c(0xe9eff3), soft: c(0xcdd6dd), mute: c(0xa9b5bf), accent: c(0xe9eff3), light: false, fine: true },
-    Skin { id: "tush", name: "Тушь", field: c(0xffffff), line: c(0xd2d2d6), text: c(0x1b1b1d), soft: c(0x3c3d41), mute: c(0x66686d), accent: c(0x1b1b1d), light: true, fine: true },
-    Skin { id: "pepel", name: "Шалфей", field: c(0x151515), line: c(0x494e4b), text: c(0xe8ebe7), soft: c(0xc8cdc8), mute: c(0xa0a7a1), accent: c(0x93aa86), light: false, fine: false },
-    Skin { id: "bumaga", name: "Бумага", field: c(0xd6d6d5), line: c(0xaaa8a4), text: c(0x28231e), soft: c(0x463f37), mute: c(0x5a5249), accent: c(0x54803a), light: true, fine: false },
+    Skin { id: "stal", name: "Вороная сталь", field: c(0x1a1c1e), line: c(0x4a545f), text: c(0xe9eff3), soft: c(0xcdd6dd), mute: c(0xa9b5bf), accent: c(0xe9eff3), mark: c(0x7fa9d6), light: false, fine: true },
+    Skin { id: "tush", name: "Тушь", field: c(0xffffff), line: c(0xd2d2d6), text: c(0x1b1b1d), soft: c(0x3c3d41), mute: c(0x66686d), accent: c(0x1b1b1d), mark: c(0xc0402c), light: true, fine: true },
+    Skin { id: "pepel", name: "Шалфей", field: c(0x151515), line: c(0x494e4b), text: c(0xe8ebe7), soft: c(0xc8cdc8), mute: c(0xa0a7a1), accent: c(0x93aa86), mark: c(0x9fc487), light: false, fine: false },
+    Skin { id: "bumaga", name: "Бумага", field: c(0xd6d6d5), line: c(0xaaa8a4), text: c(0x28231e), soft: c(0x463f37), mute: c(0x5a5249), accent: c(0x54803a), mark: c(0x4b7d2e), light: true, fine: false },
 ];
 
 impl Skin {
@@ -60,6 +61,6 @@ mod tests {
     fn ratio(a: Color32, b: Color32) -> f32 { let (a, b) = (lum(a), lum(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) }
     #[test]
     fn text_is_readable() {
-        for s in &SKINS { for (what, c, least) in [("текст", s.text, 7.), ("подпись", s.soft, 6.), ("тихая подпись", s.mute, 4.5), ("акцент", s.accent, 3.)] { let r = ratio(c, s.field); assert!(r >= least, "{}: {what} {r:.2}", s.name); } }
+        for s in &SKINS { for (what, c, least) in [("текст", s.text, 7.), ("подпись", s.soft, 6.), ("тихая подпись", s.mute, 4.5), ("акцент", s.accent, 3.), ("риска", s.mark, 3.)] { let r = ratio(c, s.field); assert!(r >= least, "{}: {what} {r:.2}", s.name); } }
     }
 }

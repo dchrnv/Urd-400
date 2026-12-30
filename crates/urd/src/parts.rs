@@ -96,8 +96,8 @@ pub fn slider(ui: &Ui, s: &Skin, at: Pos2, wide: f32, name: &str, id: &str, valu
     p.text(rect.left_top(), Align2::LEFT_TOP, name, s.body(), s.soft); p.text(rect.right_top(), Align2::RIGHT_TOP, show(*value), s.body(), s.text);
     if paint.len() > 1 { let mut m = egui::Mesh::default(); for (i, c) in paint.iter().enumerate() { let x = egui::lerp(x0..=x1, i as f32 / (paint.len() - 1) as f32); m.colored_vertex(pos2(x, y - 1.5), *c); m.colored_vertex(pos2(x, y + 1.5), *c); if i > 0 { let k = i as u32 * 2; m.add_triangle(k - 2, k - 1, k); m.add_triangle(k - 1, k, k + 1); } } p.add(Shape::mesh(m)); }
     else { for (a, b) in [(x0, x - 6.), (x + 6., x1)] { if b > a { p.hline(a..=b, y, Stroke::new(1., s.line)); } } }
-    if (x - h).abs() > 12. && paint.is_empty() { cut(p, h, y, x - h - 6. * (x - h).signum(), 2.6, s.accent); }
-    p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(4., if resp.hovered() || resp.dragged() { 21. } else { 18. })), 0., s.text);
+    if (x - h).abs() > 7. && paint.is_empty() { cut(p, h, y, x - h - 3. * (x - h).signum(), 3., s.mark); }
+    p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(4., if resp.hovered() || resp.dragged() { 21. } else { 18. })), 0., s.mark);
     focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, name)); resp
 }
 
