@@ -21,7 +21,7 @@ struct App {
     print: Option<Print>, printed: Option<(usize, u32)>, recipe: Recipe, size: f32, look: Look, fit: bool,
     screen: Option<(Screen, TextureId)>, portion: f32, ready: f32,
     tx: Sender<News>, rx: Receiver<News>, busy: Option<f32>, word: String,
-    skin: usize, choosing: bool, step: Step, alone: bool,
+    skin: usize, choosing: bool, step: Step, alone: bool, mark: egui::TextureHandle,
     /// снимки той же папки и их маленькие картинки; None, пока картинка готовится
     shelf: Vec<PathBuf>, small: HashMap<PathBuf, Option<egui::TextureHandle>>, asked: Sender<PathBuf>, reveal: bool,
     /// тот же снимок на каждой плёнке
@@ -35,7 +35,8 @@ pub fn run(first: Option<PathBuf>) -> eframe::Result {
         let worn = skin::last(); SKINS[worn].wear(&cc.egui_ctx); let (tx, rx) = channel(); let (asked, queue) = channel::<PathBuf>();
         let (back, ctx) = (tx.clone(), cc.egui_ctx.clone());
         std::thread::spawn(move || { for p in queue { let s = files::open(&p).ok().map(|i| files::small(&i)); if back.send(News::Small(p, s)).is_err() { break; } ctx.request_repaint(); } });
-        let app = App { engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, path: PathBuf::new(), print: None, printed: None, recipe: Recipe::default(), size: 1., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, films: vec![], filmed: None };
+        let mark = image::load_from_memory(include_bytes!("mark.png"))?.into_rgba8(); let mark = cc.egui_ctx.load_texture("mark", egui::ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR });
+        let app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, path: PathBuf::new(), print: None, printed: None, recipe: Recipe::default(), size: 1., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, films: vec![], filmed: None };
         if let Some(p) = first { app.open(p, &cc.egui_ctx); }
         Ok(Box::new(app))
     }))
@@ -113,7 +114,8 @@ impl App {
     /// Слова по краям
     fn around(&mut self, ui: &mut egui::Ui, k: &'static Skin, all: Rect) {
         let ctx = ui.ctx().clone(); let (has, free) = (self.photo.is_some(), self.busy.is_none());
-        ui.painter().text(all.left_top() + vec2(24., 34.), Align2::LEFT_CENTER, "Urd 400", k.title(), k.text);
+        ui.painter().image(self.mark.id(), Rect::from_min_size(all.left_top() + vec2(20., 17.), vec2(34., 34.)), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+        ui.painter().text(all.left_top() + vec2(62., 34.), Align2::LEFT_CENTER, "Urd 400", k.title(), k.text);
         for (i, (s, icon, name)) in [(Step::Scene, Icon::Scene, "Сцена"), (Step::Grain, Icon::Grain, "Узор")].into_iter().enumerate() { if parts::step(ui, k, all.left_top() + vec2(24., 84. + i as f32 * 50.), icon, name, self.step == s).clicked() { self.step = s; self.reveal = true; } }
 
         let (x, top) = (all.right() - 24. - SIDE, all.top()); let line = top + 34. - k.body().size * 0.62;
