@@ -1,5 +1,5 @@
 //! Дерево изменений одного снимка. Вернулся назад и пошёл иначе: прежняя ветка остаётся.
-use urd_core::fx::{BLENDS, DIALS, Dial, FORMS, LEAK_FORM, SECTIONS, SEED, Show}; use urd_core::{FILMS, LENSES, Light, PAPERS, Recipe};
+use urd_core::fx::{BLENDS, DIALS, Dial, FORMS, LEAK_FORM, SECTIONS, SEED, Show}; use urd_core::{mat, FILMS, LENSES, Light, PAPERS, Recipe};
 
 #[derive(Clone)]
 pub struct Node { pub recipe: Recipe, pub name: String, kind: &'static str, up: Option<usize>, down: Vec<usize>,
@@ -12,6 +12,8 @@ pub struct Row { pub node: usize, pub lane: usize, pub from: Option<usize> }
 
 /// Правки одной и той же ручки подряд, быстрее этого, считаются одной
 const QUICK: f64 = 0.8;
+/// а пока пишут подпись, задумываются дольше
+const TYPING: f64 = 6.;
 
 impl History {
     pub fn new(recipe: Recipe) -> Self { Self { nodes: vec![Node { recipe, name: "Оригинал".into(), kind: "", up: None, down: vec![], next: None, time: 0. }], now: 0 } }
@@ -20,7 +22,7 @@ impl History {
     /// Записывает то, что стало. Возвращает, появилось ли новое
     pub fn note(&mut self, r: &Recipe, time: f64) -> bool {
         let here = &self.nodes[self.now]; if here.recipe == *r { return false; }
-        if here.down.is_empty() && let Some(up) = here.up && time - here.time < QUICK && let (kind, name) = tell(&self.nodes[up].recipe, r) && kind == here.kind {
+        if here.down.is_empty() && let Some(up) = here.up && time - here.time < if here.kind == "note" { TYPING } else { QUICK } && let (kind, name) = tell(&self.nodes[up].recipe, r) && kind == here.kind {
             if self.nodes[up].recipe != *r { let n = &mut self.nodes[self.now]; n.recipe = *r; n.name = name; n.time = time; return true; }
         }
         if let Some(i) = self.nodes[self.now].down.iter().copied().find(|i| self.nodes[*i].recipe == *r) { self.go(i); return true; }
@@ -67,6 +69,7 @@ const LIGHT: [Part; 9] = [("warm", "Тепло", |l| l.warm), ("tint", "Отте
 /// Что изменилось, словами
 fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
     let light = |r: &Recipe| r.ev == 0. && r.cmy == [0.; 3] && r.light == Light::default() && r.fx == Default::default();
+    if a.mat != b.mat && a.paper == b.paper { let (m, n) = (&a.mat, &b.mat); if m.kind != n.kind { return ("mat", if n.kind == 0 { "Без рамки".into() } else { format!("Рамка: {}", mat::KINDS[n.kind as usize].name.to_lowercase()) }); } if m.notes != n.notes { return ("note", "Подпись".into()); } if m.date != n.date { return ("date", if n.date == 0 { "Без даты".into() } else { "Дата на снимке".into() }); } if m.form != n.form { return ("form", format!("Лист {}", mat::FORMS[n.form as usize].0.to_lowercase())); } return ("mat tint", if m.tint != n.tint { "Цвет рамки".into() } else { "Рамка".into() }); }
     if a.paper != b.paper { return ("paper", PAPERS[b.paper].name.into()); }
     if a.film != b.film { return ("film", FILMS[b.film].name.into()); }
     if a.lens != b.lens { return ("lens", b.lens.map_or("Без объектива".into(), |l| LENSES[l].name.into())); }

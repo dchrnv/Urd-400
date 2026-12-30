@@ -62,6 +62,9 @@ pub fn changed(path: &Path) -> i64 { std::fs::metadata(path).and_then(|m| m.modi
 /// Когда снято, по записи камеры
 pub fn taken(path: &Path) -> Option<i64> { use std::io::Read; let mut b = vec![]; std::fs::File::open(path).ok()?.take(1 << 17).read_to_end(&mut b).ok()?; let i = b.windows(6).position(|w| w == b"Exif\0\0")?; date(&b[i + 6..]) }
 
+/// Когда снято, а если камера не записала, когда изменён файл
+pub fn shot(path: &Path) -> i64 { taken(path).unwrap_or_else(|| changed(path)).max(1) }
+
 /// Дата съёмки из записи EXIF: сначала главный список полей, из него ссылка на список камеры
 fn date(b: &[u8]) -> Option<i64> {
     let little = match b.get(..2)? { b"II" => true, b"MM" => false, _ => return None };

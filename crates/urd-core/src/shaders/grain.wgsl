@@ -99,11 +99,18 @@ fn turn2(p: vec2f, a: f32) -> vec2f { return vec2f(cos(a) * p.x - sin(a) * p.y, 
 // пересветы тёплым, провалы холодным
 fn mark(c: vec3f) -> vec3f { if (U.p[7].y < .5) { return c; } if (max(c.r, max(c.g, c.b)) >= .995) { return vec3f(1., .45, .25); } if (max(c.r, max(c.g, c.b)) <= .008) { return vec3f(.22, .42, .95); } return c; }
 // вид: t0 отпечаток без зерна, t1 исходный снимок, acc накопленное зерно. p4.y: сколько проб нужно, p4.z: доля экрана с исходным снимком, p4.w: насколько проступает узор
-@fragment fn view(v: V) -> @location(0) vec4f {
+fn shot(v: V) -> vec4f {
   let d = (v.pos.xy - U.p[0].xy * .5) * U.p[0].z; let at = U.p[1].zw + lay(d); let sh = U.p[9].zw + d; let uv = at / U.p[1].xy;
-  if (off(at, sh)) { return vec4f(U.p[5].xyz, 1.); }
   if (v.pos.x < U.p[4].z * U.p[0].x) { return vec4f(clamp(cubic(t1, uv), vec3f(0.), vec3f(1.)), 1.); }
   let g = textureLoad(acc, vec2i(v.pos.xy), 0); let need = U.p[4].y; let w = min(1., 1.12 * g.a / (g.a + need * .12 + 1e-6));
   let c = mix(cubic(t0, uv), g.rgb, select(w, 0., need < .5) * U.p[4].w); if (U.p[6].x < .5) { return vec4f(mark(to_srgb(c)), 1.); }
   let long = max(U.p[9].x, U.p[9].y); let m = material(c, sh / long, U.p[9].xy / long); return vec4f(mark(clamp(m, vec3f(0.), vec3f(1.))), 1.);
+}
+
+// лист целиком. t2 рамка, цвет умножен на плотность; p10: размер листа и место снимка на нём, p11.x: есть ли рамка
+@fragment fn view(v: V) -> @location(0) vec4f {
+  let d = (v.pos.xy - U.p[0].xy * .5) * U.p[0].z; let at = U.p[1].zw + lay(d); let sh = U.p[9].zw + d;
+  if (U.p[11].x < .5) { if (off(at, sh)) { return vec4f(U.p[5].xyz, 1.); } return shot(v); }
+  let b = sh + U.p[10].zw; if (any(b < vec2f(0.)) || any(b > U.p[10].xy)) { return vec4f(U.p[5].xyz, 1.); }
+  let m = textureLoad(t2, vec2i(v.pos.xy), 0); if (m.a > .998) { return vec4f(m.rgb, 1.); } return vec4f(m.rgb + shot(v).rgb * (1. - m.a), 1.);
 }

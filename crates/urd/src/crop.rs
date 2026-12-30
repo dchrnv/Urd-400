@@ -50,6 +50,7 @@ impl Crop {
 pub fn draw(p: &egui::Painter, k: &Skin, all: Rect, r: Rect) {
     let dim = k.field.gamma_multiply(0.72); for d in [Rect::from_min_max(all.min, pos2(all.right(), r.top())), Rect::from_min_max(pos2(all.left(), r.bottom()), all.max), Rect::from_min_max(pos2(all.left(), r.top()), r.left_bottom()), Rect::from_min_max(r.right_top(), pos2(all.right(), r.bottom()))] { p.rect_filled(d, 0., dim); }
     let thin = Stroke::new(1., Color32::from_white_alpha(80)); for i in 1..3 { let t = i as f32 / 3.; p.vline(egui::lerp(r.x_range(), t), r.y_range(), thin); p.hline(r.x_range(), egui::lerp(r.y_range(), t), thin); }
+    if k.light { p.rect_stroke(r, 0., Stroke::new(3., Color32::from_gray(70)), egui::StrokeKind::Outside); }
     p.rect_stroke(r, 0., Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside); let n = 20f32.min(r.width() / 3.).min(r.height() / 3.); let bold = Stroke::new(4., Color32::WHITE);
-    for (c, x, y) in [(r.left_top(), 1., 1.), (r.right_top(), -1., 1.), (r.right_bottom(), -1., -1.), (r.left_bottom(), 1., -1.)] { let c = c - vec2(x, y) * 2.; p.add(Shape::line(vec![c + vec2(x * n, 0.), c, c + vec2(0., y * n)], bold)); }
+    for (c, x, y) in [(r.left_top(), 1., 1.), (r.right_top(), -1., 1.), (r.right_bottom(), -1., -1.), (r.left_bottom(), 1., -1.)] { let c = c - vec2(x, y) * 2.; if k.light { p.add(Shape::line(vec![c + vec2(x * (n + 1.5), 0.), c, c + vec2(0., y * (n + 1.5))], Stroke::new(7., Color32::from_gray(70)))); } p.add(Shape::line(vec![c + vec2(x * n, 0.), c, c + vec2(0., y * n)], bold)); }
 }

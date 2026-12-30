@@ -7,6 +7,7 @@
 - Снимок из зёрен: A. Newson, J. Delon, B. Galerne, «A Stochastic Film Grain Model for Resolution-Independent Rendering», Computer Graphics Forum, 2017. Взята идея из статьи, код авторов не использован.
 - Край человека по соседним точкам: A. Levin, D. Lischinski, Y. Weiss, «A Closed-Form Solution to Natural Image Matting», CVPR, 2006. Реализация своя.
 - Уточнение края силуэта: K. He, J. Sun, X. Tang, «Guided Image Filtering», ECCV, 2010. Реализация своя.
+- Прямые линии для автогоризонта: R. Grompone von Gioi, J. Jakubowicz, J.-M. Morel, G. Randall, «LSD: A Fast Line Segment Detector with a False Detection Control», IEEE TPAMI, 2010. Взята мысль, реализация своя и проще.
 
 ## Главные библиотеки
 
@@ -19,6 +20,7 @@
 | [pollster](https://github.com/zesterer/pollster) 0.4.0 | ожидание видеокарты | Apache-2.0/MIT |
 | [pollster](https://github.com/zesterer/pollster) 1.0.3 | ожидание видеокарты | MIT OR Apache-2.0 |
 | [rfd](https://github.com/PolyMeilex/rfd) 0.18.0 | окно выбора файла | MIT |
+| [skrifa](https://github.com/googlefonts/fontations) 0.49.0 | буквы подписей | MIT OR Apache-2.0 |
 | [wgpu](https://github.com/gfx-rs/wgpu) 30.0.2 | работа с видеокартой | MIT OR Apache-2.0 |
 | [winit](https://github.com/rust-windowing/winit) 0.30.13 | окно | Apache-2.0 |
 
@@ -27,6 +29,8 @@
 - Onest, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-Onest.txt)
 - Jost, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-Jost.txt)
 - Cormorant Garamond, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-CormorantGaramond.txt)
+- Caveat, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-Caveat.txt), собран из частей: латиница и кириллица в одном файле
+- Fira Mono, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-FiraMono.txt), собран так же
 
 ## Все библиотеки
 

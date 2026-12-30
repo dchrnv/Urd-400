@@ -10,6 +10,7 @@ repository.workspace = true
 wgpu = "30"
 bytemuck.workspace = true
 image.workspace = true
+skrifa = "0.49"
 
 [dev-dependencies]
 pollster = "0.4"

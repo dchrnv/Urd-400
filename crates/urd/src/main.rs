@@ -33,6 +33,9 @@ const HELP: &str = "Urd 400
     --turn число    горизонт в градусах, по часовой
     --slant x,y     наклон листа, от -1 до 1: вбок и вдоль, чтобы выпрямить стены
     --level, --walls  найти горизонт самому; найти горизонт и выпрямить стены
+    --mat имя       рамка: none, plain, matt, instant, film, slide, carrier, deckle, album, ticket, gallery
+    --form номер    пропорции листа: 0 как есть, 1 квадрат, 2 4:5, 3 3:2, 4 16:9, 5 9:16
+    --note текст    подпись; --date впечатать дату съёмки
     --size число                          размер зерна (1 = как на плёнке; сетки сразу крупнее)
     --mesh число                          насколько проступает сетка, от 0 до 1 (0.6)
     --no-grain                            без зерна";
@@ -47,7 +50,7 @@ fn main() {
 
 fn batch(args: &[String]) -> Result<(), String> {
     let (mut input, mut out, mut focus, mut deep, mut size, mut r) = (None, None, None, None, None, urd_core::Recipe::default());
-    let mut auto = None; let mut it = args.iter();
+    let (mut auto, mut dated, mut note) = (None, false, None); let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut next = || it.next().ok_or_else(|| format!("после {a} нужно значение"));
         match a.as_str() {
@@ -65,6 +68,8 @@ fn batch(args: &[String]) -> Result<(), String> {
             "--cut" => { let v = list(next()?)?; if v.len() != 4 { return Err("--cut ждёт четыре числа".into()); } r.cut.c = [v[0], v[1]]; r.cut.s = [v[2], v[3]]; }
             "--slant" => { let v = list(next()?)?; if v.len() != 2 { return Err("--slant ждёт два числа".into()); } r.cut.slant = [v[0].clamp(-1., 1.), v[1].clamp(-1., 1.)]; }
             "--level" => auto = Some(false), "--walls" => auto = Some(true),
+            "--mat" => { let id = next()?; r.mat.kind = urd_core::mat::KINDS.iter().position(|k| k.id == id).ok_or_else(|| format!("нет рамки «{id}»"))? as u8; r.mat.tint = urd_core::mat::KINDS[r.mat.kind as usize].tint; }
+            "--form" => r.mat.form = number(next()?, 0., 5.)? as u8, "--date" => dated = true, "--note" => note = Some(next()?.clone()),
             "--turn" => r.cut.turn = number(next()?, -45., 45.)?,
             "--ev" => r.ev = next()?.parse().map_err(|_| "экспозиция должна быть числом")?,
             "--size" => size = Some(next()?.parse::<f32>().map_err(|_| "размер зерна должен быть числом")?.clamp(0.5, 60.)),
@@ -77,7 +82,8 @@ fn batch(args: &[String]) -> Result<(), String> {
     let (input, out) = (input.ok_or("не указан снимок")?, out.ok_or("не указан файл для результата")?);
     r.grain_size = size.unwrap_or(urd_core::FILMS[r.film].home()); let img = files::open(input.as_ref())?;
     let engine = pollster::block_on(urd_core::Engine::headless())?;
-    let photo = engine.load(&img, 8192); let film = [img.width() as f32, img.height() as f32]; if let Some(walls) = auto { match urd_core::lines::straighten(&urd_core::lines::find(&img), &r.cut, film, walls) { Some((t, s)) => { (r.cut.turn, r.cut.slant) = (t, s); println!("Горизонт {t:.1}°, наклон {:.2} {:.2}", s[0], s[1]); } None => println!("Ровных линий не нашлось") } } r.cut.nest(film);
+    let photo = engine.load(&img, 8192); let film = [img.width() as f32, img.height() as f32]; if let Some(walls) = auto { match urd_core::lines::straighten(&urd_core::lines::find(&img), &r.cut, film, walls) { Some((t, s)) => { (r.cut.turn, r.cut.slant) = (t, s); println!("Горизонт {t:.1}°, наклон {:.2} {:.2}", s[0], s[1]); } None => println!("Ровных линий не нашлось") } } r.cut.nest(film); if dated { r.mat.date = files::taken(input.as_ref()).unwrap_or_else(|| files::changed(input.as_ref())).max(1); }
+    if let Some(t) = note { let (at, size, ink) = r.board(img.width(), img.height()).slot(); r.mat.notes[0] = Some(urd_core::Note::new(&t, at, size, 2, ink)); }
     if r.lens.is_none() && r.fx[urd_core::fx::HAZE] != 0. { engine.attach(&photo, std::sync::Arc::new(urd_core::depth::look(&img))); }
     if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; r.deep = deep.unwrap_or(d.scene); println!("{}", if r.deep < 0.25 { "Пейзаж" } else if r.deep > 0.75 { "Портрет" } else { "Между пейзажем и портретом" }); engine.attach(&photo, std::sync::Arc::new(d)); }
     let done = engine.render(&photo, &r, |k| { eprint!("\rПроявляю: {:.0} %", k * 100.); true }).ok_or("остановлено")?;
