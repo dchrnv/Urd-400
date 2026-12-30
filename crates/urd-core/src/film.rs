@@ -3,9 +3,11 @@
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Crystal { Cubic, Tablet, DyeCloud,
+    /// плёнки нет: только свет
+    None,
     /// сетка: номер рисунка в `grain.wgsl`
     Mesh(u8) }
-impl Crystal { pub(crate) fn code(self) -> f32 { match self { Crystal::Cubic => 0., Crystal::Tablet => 1., Crystal::DyeCloud => 2., Crystal::Mesh(n) => n as f32 } } }
+impl Crystal { pub(crate) fn code(self) -> f32 { match self { Crystal::Cubic => 0., Crystal::Tablet => 1., Crystal::DyeCloud => 2., Crystal::None => 3., Crystal::Mesh(n) => n as f32 } } }
 
 #[derive(Clone, Copy)]
 pub struct Film {
@@ -39,7 +41,10 @@ const BW: Film = Film { id: "", name: "", note: "", mono: true, rms: 0., crystal
 const MESH: Film = Film { mono: false, ..BW };
 const fn mesh(id: &'static str, name: &'static str, note: &'static str, kind: u8, cell: f32) -> Film { Film { id, name, note, crystal: Crystal::Mesh(kind), cell, ..MESH } }
 
-pub static FILMS: [Film; 13] = [
+pub(crate) const TRIX: usize = 2;
+pub(crate) const PORTRA: usize = 4;
+pub static FILMS: [Film; 14] = [
+    Film { id: "none", name: "Без плёнки", note: "снимок как есть: цвет свой, зерна нет", crystal: Crystal::None, ..MESH },
     Film { id: "tmax100", name: "T-Max 100", note: "гладкая, резкая", rms: 8., crystal: Crystal::Tablet, pan: [0.33, 0.44, 0.23], gamma: [0.62; 3], dmax: [2.6; 3], toe: 9., halation: 0.04, mtf: 4., edge: 0.35, paper_grade: 2.45, ..BW },
     Film { id: "trix", name: "Tri-X 400", note: "репортаж, крепкое зерно", rms: 17., pan: [0.31, 0.43, 0.26], gamma: [0.62; 3], dmax: [2.3; 3], toe: 5.5, halation: 0.10, mtf: 7., edge: 0.55, paper_grade: 2.55, ..BW },
     Film { id: "delta", name: "Delta 3200", note: "ночь, зерно горстями", rms: 24., pan: [0.36, 0.40, 0.24], gamma: [0.55; 3], dmax: [2.0; 3], toe: 4., halation: 0.14, mtf: 10., edge: 0.4, paper_grade: 2.6, fog: 0.03, ..BW },
@@ -75,11 +80,12 @@ fn solve(mut lo: f64, mut hi: f64, too_high: impl Fn(f64) -> bool) -> f64 {
 }
 
 impl Film {
+    pub fn is_bare(&self) -> bool { self.crystal == Crystal::None }
     pub fn is_mesh(&self) -> bool { self.cell > 0. }
     /// Насколько можно увеличить узор: сетку до размеров самой картинки
     pub fn most(&self) -> f32 { if self.is_mesh() { (900. / self.cell).min(60.) } else { 8. } }
     /// Радиус кристалла, мкм: такой, чтобы шум отпечатка совпал с зернистостью из листа плёнки
-    pub fn crystal_radius(&self) -> f32 { if self.is_mesh() { return self.cell; } 0.95 * self.rms * if self.mono { 1. } else { 1.55 } / 17. }
+    pub fn crystal_radius(&self) -> f32 { if self.is_mesh() { return self.cell; } if self.is_bare() { return 1.; } 0.95 * self.rms * if self.mono { 1. } else { 1.55 } / 17. }
 
     /// Параметры прохода `film`. `ev`: экспозиция в ступенях, `cmy`: три цветных стекла
     pub(crate) fn params(&self, ev: f32, cmy: [f32; 3]) -> [[f32; 4]; 20] {
@@ -100,7 +106,7 @@ impl Film {
             for j in 0..3 { p[7 + i][j] = self.expose[i * 3 + j]; p[10 + i][j] = self.dye[i * 3 + j]; }
         }
         for i in 0..3 { p[16][i] = cmy[i] * 0.22; if !self.mono { p[5][i] += cmy[i] * 0.10; } }
-        p[0][3] = if self.is_mesh() { 2. } else if self.mono { 1. } else { 0. }; p[2][3] = ev * std::f32::consts::LOG10_2;
+        p[0][3] = if self.is_mesh() || self.is_bare() { 2. } else if self.mono { 1. } else { 0. }; p[2][3] = ev * std::f32::consts::LOG10_2;
         p[3] = [k0 as f32, k1 as f32, PAPER_K[0], PAPER_K[1]]; p[4][3] = self.halation; p[5][3] = PAPER_MAX; p[6][3] = self.edge; p[13][3] = self.fog;
         p
     }
@@ -112,7 +118,7 @@ mod tests {
     /// 18-процентный серый на любой плёнке должен напечататься средне-серым
     #[test]
     fn mid_grey_prints_as_mid_grey() {
-        for f in FILMS.iter().filter(|f| !f.is_mesh()) {
+        for f in FILMS.iter().filter(|f| !f.is_mesh() && !f.is_bare()) {
             let p = f.params(0., [0.; 3]);
             for i in 0..3 {
                 let g = |r: usize, c: usize| p[r][c] as f64;

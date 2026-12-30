@@ -16,8 +16,9 @@ impl Reel {
     pub fn shift(&mut self, d: i32, n: usize) { self.at = (self.at as i32 + d).clamp(0, n.max(1) as i32 - 1) as usize; }
     /// Ведут рукой
     pub fn pull(&mut self, d: f32, n: usize) { self.pos = (self.pos + d).clamp(-0.3, n as f32 - 0.7); self.at = (self.pos.round().max(0.) as usize).min(n.max(1) - 1); }
-    /// Колесо: один щелчок, один снимок
-    pub fn roll(&mut self, d: f32, now: f64, n: usize) { if d == 0. { return; } if now - self.wheel.1 > 0.3 { self.wheel.0 = 0.; } self.wheel.0 += d; if self.wheel.0.abs() > 18. && now - self.wheel.1 > 0.14 { self.shift(-self.wheel.0.signum() as i32, n); self.wheel = (0., now); } }
+    /// Колесо: один щелчок, один снимок. `d` в щелчках, у плавных колёс дробное; первое же движение после паузы листает сразу.
+    /// Система порой присылает один щелчок дважды: второй сразу следом не считается
+    pub fn roll(&mut self, d: f32, now: f64, n: usize) { let (sum, last) = self.wheel; if d == 0. || (d.abs() >= 1. && now - last < 0.025) { return; } let sum = if now - last > 0.25 || sum * d < 0. { 0.9 * d.signum() } else { sum } + d; let go = (sum + 0.001 * d.signum()).trunc(); self.wheel = (sum - go, now); self.shift(-go as i32, n); }
     /// Доезжает до места. Возвращает, движется ли ещё
     pub fn glide(&mut self, dt: f32, held: bool) -> bool {
         let k = 1. - (-dt.min(0.05) * 10.).exp(); let goal = self.at as f32;
@@ -61,3 +62,16 @@ pub fn fade(p: &Painter, r: Rect, c: Color32, wide: f32) {
 /// Размер карточки: весь снимок внутри отведённого места
 pub fn fit(shape: Vec2, room: Vec2) -> Vec2 { shape * (room.x / shape.x).min(room.y / shape.y) }
 pub const BLANK: Vec2 = vec2(4., 3.);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn spun(parts: &[(f32, f64)]) -> usize { let mut r = Reel::new(0); for (d, t) in parts { r.roll(*d, *t, 99); } r.at }
+    #[test]
+    fn one_click_one_photo() {
+        assert_eq!(spun(&[(-1., 1.)]), 1); assert_eq!(spun(&(0..5).map(|i| (-1., 1. + i as f64 * 0.05)).collect::<Vec<_>>()), 5); assert_eq!(spun(&(0..5).map(|i| (-1., 1. + i as f64)).collect::<Vec<_>>()), 5);
+        // плавное колесо: щелчок приходит восемью частями
+        assert_eq!(spun(&(0..8).map(|i| (-0.125, 1. + i as f64 * 0.01)).collect::<Vec<_>>()), 1); assert_eq!(spun(&(0..24).map(|i| (-0.125, 1. + i as f64 * 0.01)).collect::<Vec<_>>()), 3);
+        assert_eq!(spun(&[(-1., 1.), (-1., 1.05), (1., 1.1)]), 1); assert_eq!(spun(&[(-1., 1.), (-1., 1.), (-1., 1.06), (-1., 1.07)]), 2);
+    }
+}

@@ -41,6 +41,8 @@ struct App {
     tiny: Option<Photo>, trial: Vec<(Screen, TextureId)>, tried: Option<(Step, Recipe, bool)>,
     /// карусель: карточки плёнок и стёкол, крупные картинки соседних снимков, папка примеров
     reel: Option<Reel>, mid: Option<Photo>, cards: Vec<Card>, dealt: Option<(Step, u32, u32, bool)>, big: HashMap<PathBuf, Option<egui::TextureHandle>>, loading: Vec<PathBuf>, samples: Vec<PathBuf>,
+    /// у каждого снимка свой рецепт, пока открыта программа; `knew`: у открытого он уже был
+    kept: HashMap<PathBuf, (Recipe, bool)>, knew: bool,
 }
 
 pub fn run(first: Option<PathBuf>) -> eframe::Result {
@@ -51,7 +53,7 @@ pub fn run(first: Option<PathBuf>) -> eframe::Result {
         let (back, ctx) = (tx.clone(), cc.egui_ctx.clone());
         std::thread::spawn(move || { for p in queue { let s = files::open(&p).ok().map(|i| files::small(&i)); if back.send(News::Small(p, s)).is_err() { break; } ctx.request_repaint(); } });
         let mark = image::load_from_memory(include_bytes!("mark.png"))?.into_rgba8(); let mark = cc.egui_ctx.load_texture("mark", egui::ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR });
-        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: [1.; FILMS.len()], aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples() };
+        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: [1.; FILMS.len()], aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept: HashMap::new(), knew: false };
         if let Some(p) = first { app.open(p, &cc.egui_ctx); } else { app.step = Step::Scene; app.show_samples(); }
         Ok(Box::new(app))
     }))
@@ -77,7 +79,7 @@ impl App {
     fn save(&mut self, ctx: &egui::Context) {
         let (Some(photo), Some(full)) = (self.photo.clone(), self.full.clone()) else { return }; self.busy = Some(0.); self.word.clear();
         let (tx, ctx, engine, r) = (self.tx.clone(), ctx.clone(), self.engine.clone(), self.recipe);
-        let name = format!("{} {}.jpg", self.path.file_stem().unwrap_or_default().to_string_lossy(), if r.paper > 0 { PAPERS[r.paper].name } else { FILMS[r.film].name }); let dir = self.path.parent().map(PathBuf::from).unwrap_or_default();
+        let name = format!("{} {}.jpg", self.path.file_stem().unwrap_or_default().to_string_lossy(), if r.paper > 0 { PAPERS[r.paper].name } else if r.film > 0 { FILMS[r.film].name } else { "Urd" }); let dir = self.path.parent().map(PathBuf::from).unwrap_or_default();
         std::thread::spawn(move || {
             let mut d = rfd::FileDialog::new().set_title("Сохранить снимок").set_file_name(name).add_filter("JPEG", &["jpg"]).add_filter("PNG", &["png"]).add_filter("TIFF", &["tif"]); if dir.is_dir() { d = d.set_directory(dir); }
             let n = match d.save_file() {
@@ -94,12 +96,14 @@ impl App {
     fn listen(&mut self, ctx: &egui::Context) {
         while let Ok(n) = self.rx.try_recv() { match n {
             News::Opened(p, Ok((img, small))) => {
-                self.photo = Some(Arc::new(self.engine.load(&img, VIEW))); self.tiny = Some(self.engine.load(&small, VIEW)); self.lit = None; self.tried = None; self.mid = None; self.dealt = None; self.reel = None; self.fit = true; self.word.clear(); self.recipe.focus = Recipe::default().focus;
+                if self.photo.is_some() { let seen = self.knew || self.photo.as_ref().is_some_and(|p| p.depth().is_some()); self.kept.insert(self.path.clone(), (self.recipe, seen)); }
+                (self.recipe, self.knew) = self.kept.get(&p).copied().unwrap_or_default(); self.sizes[self.recipe.film] = if self.recipe.grain { self.recipe.grain_size } else { 0. };
+                self.photo = Some(Arc::new(self.engine.load(&img, VIEW))); self.tiny = Some(self.engine.load(&small, VIEW)); self.lit = None; self.tried = None; self.mid = None; self.dealt = None; self.reel = None; self.fit = true; self.word.clear();
                 let full = Arc::new(img); self.full = Some(full.clone()); let (tx, wake, q) = (self.tx.clone(), ctx.clone(), p.clone()); std::thread::spawn(move || { let d = Arc::new(depth::look(&full)); let _ = tx.send(News::Deep(q, d)); wake.request_repaint(); });
                 if !self.shelf.contains(&p) { self.shelf = files::beside(&p); self.small.clear(); }
                 self.small.insert(p.clone(), Some(picture_of(ctx, &small))); self.path = p; self.reveal = true;
             }
-            News::Deep(p, d) => if p == self.path && let (Some(photo), Some(tiny)) = (&self.photo, &self.tiny) { self.recipe.focus = d.subject(); self.recipe.deep = d.scene; self.engine.attach(tiny, Arc::new(d.cover(files::SMALL.0 as usize, files::SMALL.1 as usize, files::TOP))); if let Some(m) = &self.mid { self.engine.attach(m, d.clone()); } self.engine.attach(photo, d); }
+            News::Deep(p, d) => if p == self.path && let (Some(photo), Some(tiny)) = (&self.photo, &self.tiny) { if !self.knew { self.recipe.focus = d.subject(); self.recipe.deep = d.scene; } self.engine.attach(tiny, Arc::new(d.cover(files::SMALL.0 as usize, files::SMALL.1 as usize, files::TOP))); if let Some(m) = &self.mid { self.engine.attach(m, d.clone()); } self.engine.attach(photo, d); }
             News::Opened(_, Err(e)) => self.word = e,
             News::Small(p, s) => { if let Some(s) = s { self.small.insert(p, Some(picture_of(ctx, &s))); } }
             News::Big(p, b) => { self.loading.retain(|q| *q != p); let t = b.map(|b| ctx.load_texture("big", egui::ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], &b), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR })); self.big.insert(p, t); }
@@ -191,9 +195,10 @@ impl App {
 
     fn reel(&mut self, ui: &mut egui::Ui, k: &'static Skin, all: Rect) {
         let ctx = ui.ctx().clone(); let n = self.count(); let area = Rect::from_min_max(pos2(all.left() + STEPS_WIDE, all.top() + 58.), pos2(all.right() - STEPS_WIDE, all.bottom() - 14.));
-        let resp = ui.interact(area, egui::Id::unique("reel"), Sense::click_and_drag()); let (scroll, now, dt, hover) = ui.input(|i| { let d = i.smooth_scroll_delta(); (if d.y != 0. { d.y } else { d.x }, i.time, i.stable_dt, i.pointer.hover_pos()) });
+        let resp = ui.interact(area, egui::Id::unique("reel"), Sense::click_and_drag()); let (now, dt, hover) = ui.input(|i| (i.time, i.stable_dt, i.pointer.hover_pos()));
+        let spins: Vec<f32> = ui.input(|i| i.events.iter().filter_map(|e| match e { egui::Event::MouseWheel { unit, delta, .. } => Some((if delta.y != 0. { delta.y } else { delta.x }) / if *unit == egui::MouseWheelUnit::Point { 30. } else { 1. }), _ => None }).collect());
         let room = vec2(all.width() * 0.4, area.height() - 128.); let gap = (all.width() * 0.13).min(190.);
-        let Some(r) = &mut self.reel else { return }; let held = resp.dragged(); if held { r.pull(-resp.drag_delta().x / (gap * 1.8), n); } if resp.hovered() { r.roll(scroll, now, n); } let moves = r.glide(dt, held); let (at, pos) = (r.at, r.pos); if moves { ctx.request_repaint(); }
+        let Some(r) = &mut self.reel else { return }; let held = resp.dragged(); if held { r.pull(-resp.drag_delta().x / (gap * 1.8), n); } for d in spins { r.roll(d, now, n); } let moves = r.glide(dt, held); let (at, pos) = (r.at, r.pos); if moves { ctx.request_repaint(); }
         let ppp = ctx.pixels_per_point(); let even = |v: Vec2| (v * ppp / 2.).round() * 2. / ppp;
         let own = self.photo.as_ref().map(|p| even(carousel::fit(vec2(p.w as f32, p.h as f32), room)));
         if self.step == Step::Scene { self.fetch(&ctx); } else if let Some(s) = own { self.deal(&ctx, (s.x * ppp).round() as u32, (s.y * ppp).round() as u32, !moves && !held); }
@@ -240,6 +245,7 @@ impl App {
                     let own = self.photo.as_ref().and_then(|p| p.depth()).map_or(1., |d| d.scene); knob("Глубина", &mut r.deep, 0., 1., own, &|v| if v < 0.25 { "пейзаж".into() } else if v > 0.75 { "портрет".into() } else { "между".into() });
                     tip = if self.photo.as_ref().is_some_and(|p| p.depth().is_none()) { "Считаю глубину…" } else { "Щёлкни по снимку: туда и резкость." };
                 } else { tip = "Выбери стекло внизу, и фон поплывёт сам."; },
+                Step::Grain if FILMS[r.film].is_bare() => tip = "Плёнки и сетки внизу.",
                 Step::Grain => {
                     let f = &FILMS[r.film]; let v = &mut self.sizes[r.film]; let mut turn = if *v < 0.5 { -1. } else { v.log2() };
                     knob(if f.is_mesh() { "Размер узора" } else { "Размер зерна" }, &mut turn, -1., f.most().log2(), 0., &|v| if v <= -0.98 { "без него".into() } else if v == 0. { "настоящий".into() } else { let s = v.exp2(); if s < 9.95 { format!("×{s:.1}").replace('.', ",") } else { format!("×{s:.0}") } });

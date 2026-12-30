@@ -10,8 +10,8 @@ mod skin;
 const HELP: &str = "Urd 400
   urd [снимок]                                      открыть окно
   urd снимок --out готовый.jpg [настройки]          проявить без окна
-    --film имя      узор: tmax100, trix, delta, portra800, autochrome, dufay, bayer,
-                    xtrans, honey, quad, sunflower, rings, waves (trix)
+    --film имя      узор: none, tmax100, trix, delta, portra800, autochrome, dufay, bayer,
+                    xtrans, honey, quad, sunflower, rings, waves (none)
     --lens имя      объектив: plain, summicron, helios, petzval, trioplan и другие
     --open число    диафрагма от 0 (закрыта) до 1 (0.8)
     --mm число      фокусное расстояние от 40 до 135 (50)

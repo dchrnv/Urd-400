@@ -61,12 +61,12 @@ pub struct Recipe {
     /// отпечаток: материал, фактура, возраст, край, наклон
     pub paper: usize, pub tex: f32, pub age: f32, pub edge: f32, pub tilt: f32,
 }
-impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 1, grain: true, grain_size: 1., paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
+impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 0, grain: true, grain_size: 1., paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
 impl Recipe {
     /// Что на самом деле в камере: старый способ приносит свою эмульсию, трём пластинкам нужен цвет
     fn film(&self) -> Film {
         let f = FILMS[self.film]; let p = &PAPERS[self.paper];
-        if p.blind { if f.is_mesh() { return f; } Film { mono: true, pan: paper::BLUE, ..if f.mono { f } else { FILMS[1] } } } else if self.paper == paper::THREE && f.mono { FILMS[3] } else { f }
+        if p.blind { if f.is_mesh() { return f; } Film { mono: true, pan: paper::BLUE, ..if f.mono { f } else { FILMS[film::TRIX] } } } else if self.paper == paper::THREE && f.mono { FILMS[film::PORTRA] } else { f }
     }
     fn radius(&self) -> f32 { let f = self.film(); f.crystal_radius() * self.grain_size * if f.is_mesh() { 1. } else { PAPERS[self.paper].fine } }
     /// Всё, от чего зависит объектив: пока оно то же, проходить стекло заново не нужно
@@ -232,7 +232,7 @@ impl Engine {
 
     /// Одна порция работы. Возвращает долю готовности: 1.0 значит, что снимок проявился
     pub fn show(&self, s: &mut Screen, photo: &Photo, print: &Print, r: &Recipe, look: Look, original: bool, portion: u32) -> f32 {
-        let f = &r.film(); let rad = r.radius(); let need = if r.grain && !original { Self::need(look.um, if f.is_mesh() { rad * 0.3 } else { rad }) } else { 0 };
+        let f = &r.film(); let rad = r.radius(); let need = if r.grain && !original && !FILMS[r.film].is_bare() { Self::need(look.um, if f.is_mesh() { rad * 0.3 } else { rad }) } else { 0 };
         // фактура ложится поверх готовых зёрен, заново их набирать незачем
         let dress = Some([r.tex, r.age, r.edge, r.tilt]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., ..*r }, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
         if !fresh && worn && s.count >= need { return 1.; }
