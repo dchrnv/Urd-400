@@ -21,15 +21,26 @@ fn input(img: &RgbaImage, w: usize, h: usize) -> T {
 /// Что указала сеть: силуэт и насколько разошлись её ответы
 pub struct Rough { a: T, doubt: T }
 
-/// Сеть смотрит трижды: мельче, крупнее и в зеркале. Верим среднему по порядку ответу, а где ответы разошлись, там решают соседние точки
+/// Сеть смотрит несколько раз: мельче, крупнее и в зеркале. Судья всем взглядам сторож: он груб, но фигуру не теряет. Кто с ним расходится, не голосует.
+/// Верим среднему по порядку ответу, а где ответы разошлись, там решают соседние точки
 pub fn people(img: &RgbaImage) -> Option<Rough> {
     let near = PERSON.run(input(img, 256, 144)); if near.d.iter().filter(|v| **v > 0.5).count() * 200 < near.d.len() { return None; }
     let (iw, ih) = (img.width() as f32, img.height() as f32); let size = |short: f32| { let k = (short / iw.min(ih)).min(short * 2. / iw.max(ih)); let side = |v: f32| ((v * k / 32.).round() as usize).max(4) * 32; (side(iw), side(ih)) };
     let turn = |t: &mut T| for row in t.d.chunks_mut(t.w) { row.reverse(); };
-    let (w, h) = size(512.); let first = MATTE.run(input(img, w, h)); let small = resize(&first, 144, 256);
-    let (mut both, mut any) = (0., 1e-6); for (a, b) in small.d.iter().zip(&near.d) { both += a.min(*b); any += a.max(*b); } if both / any <= AGREE { return None; }
-    let (w, h) = size(768.); let big = input(img, w, h); let mut back = T { c: 3, h, w, d: big.d.clone() }; turn(&mut back); let second = MATTE.run(big); let mut third = MATTE.run(back); turn(&mut third); let first = resize(&first, h, w);
-    let (mut a, mut doubt) = (vec![0.; w * h], vec![0.; w * h]); for i in 0..w * h { let mut v = [first.d[i], second.d[i], third.d[i]]; v.sort_by(f32::total_cmp); a[i] = v[1]; doubt[i] = v[2] - v[0]; }
+    let same = |t: &T| { let small = resize(t, 144, 256); let (mut both, mut any) = (0., 1e-6); for (a, b) in small.d.iter().zip(&near.d) { both += a.min(*b); any += a.max(*b); } both / any };
+    let mut looks: Vec<(f32, T)> = vec![];
+    for (short, mirror) in [(512., false), (512., true), (384., false), (768., false)] {
+        let (w, h) = size(short); let mut x = input(img, w, h); if mirror { turn(&mut x); } let mut m = MATTE.run(x); if mirror { turn(&mut m); } let s = same(&m); if looks.is_empty() && s <= AGREE * 0.6 { return None; } looks.push((s, m)); }
+    let best = looks.iter().map(|l| l.0).fold(0., f32::max); if best <= AGREE { return None; } let (w, h) = size(768.); let looks: Vec<T> = looks.into_iter().filter(|l| l.0 > best - 0.05).map(|l| resize(&l.1, h, w)).collect();
+    // где точно фигура и где её точно нет: ответ сторожа с запасом
+    let near = resize(&near, h, w).d; let r = w.max(h) / 28; let mark = |t: &dyn Fn(f32) -> bool| mean(&near.iter().map(|v| if t(*v) { 1. } else { 0. }).collect::<Vec<_>>(), w, h, r); let (inside, outside) = (mark(&|v| v > 0.8), mark(&|v| v < 0.2));
+    let n = looks.len(); let (mut a, mut doubt) = (vec![0.; w * h], vec![0.; w * h]); let mut v = vec![0f32; n];
+    for i in 0..w * h { for (v, l) in v.iter_mut().zip(&looks) { *v = l.d[i]; } v.sort_by(f32::total_cmp); let (m, d) = ((v[(n - 1) / 2] + v[n / 2]) / 2., v[n - 1] - v[0]);
+        (a[i], doubt[i]) = if inside[i] > 0.999 { (1., 0.) } else if outside[i] > 0.999 && (d > 0.3 || m < 0.9) { (0., 0.) } else { let sure = ((near[i] - 0.5).abs() * 2.5 - 0.25).clamp(0., 1.); let t = ((d - 0.1) / 0.2).clamp(0., 1.) * sure; (m + (near[i] - m) * t, d) }; }
+    // тонкий хвост вне фигуры ровно на стыке тёмного и светлого фона: это кромка между ними, а не волос
+    let grey: Vec<f32> = input(img, w, h).d.chunks(w * h).fold(vec![0.; w * h], |mut s, c| { s.iter_mut().zip(c).for_each(|(s, c)| *s += c / 3.); s }); let long = w.max(h); let r = long / 40; let out: Vec<f32> = near.iter().zip(&a).map(|(n, a)| if *n < 0.3 && *a < 0.9 { 1. } else { 0. }).collect();
+    let part = |k: &dyn Fn(f32) -> f32| mean(&out.iter().zip(&grey).map(|(o, g)| o * k(*g)).collect::<Vec<_>>(), w, h, r); let (n, one, two) = (part(&|_| 1.), part(&|g| g), part(&|g| g * g)); let solid = mean(&a, w, h, long / 90); let calm = mean(&near, w, h, long / 200);
+    for i in 0..w * h { if n[i] < 0.05 || calm[i] > 0.48 || a[i] <= 0. { continue; } let m = one[i] / n[i]; let mixed = (((two[i] / n[i] - m * m).max(0.).sqrt() - 0.12) / 0.10).clamp(0., 1.); let thin = ((0.80 - solid[i]) / 0.10).clamp(0., 1.); let off = mixed * thin * ((0.48 - calm[i]) / 0.12).clamp(0., 1.); a[i] *= 1. - off; doubt[i] *= 1. - off; }
     Some(Rough { a: T { c: 1, h, w, d: a }, doubt: T { c: 1, h, w, d: doubt } })
 }
 
@@ -76,9 +87,13 @@ pub fn strands(img: &RgbaImage, rough: &Rough) -> Fine {
             // сходство с каждым соседом отдельно: среднее по соседям врёт, когда рядом и тёмное, и светлое
             for dy in (-r..=r).step_by(3) { for dx in (-r..=r).step_by(3) { let (x, y) = (cx + dx, cy + dy); if x < 0 || y < 0 || x >= w as isize || y >= h as isize { continue; } let q = y as usize * w + x as usize; let (m, n) = (yes[q] > 0.999, no[q] > 0.999); if !m && !n { continue; }
                 let p = rgb[q]; let d = (0..3).map(|k| (p[k] - c[k]).powi(2)).sum::<f32>(); let like = (-d * 400.).exp() * (-((dx * dx + dy * dy) as f32) / (r * r) as f32 * 2.).exp(); if m { man += like } else { back += like } } }
-            if man + back > 0.5 { let p = man / (man + back); *v = 0.15 * old[i] + 0.85 * p * p * (3. - 2. * p); } });
+            if man + back > 0.5 { let (p, o) = (0.5 + 0.7 * (man / (man + back) - 0.5), old[i].clamp(0.02, 0.98)); let p = p * o / (p * o + (1. - p) * (1. - o)).max(1e-6); *v = p * p * (3. - 2. * p); } });
         for i in 0..w * h { if doubt[i] >= 0.4 { x[i] = start[i]; } }
     }
+    // пёстрый фон: на стыке тёмного и светлого цвет обманывает, и там край ближе к силуэту сети
+    let r = (w.max(h) / 110).max(3); let grey: Vec<f32> = rgb.iter().map(|p| (p[0] + p[1] + p[2]) / 3.).collect(); let clear: Vec<f32> = no.iter().map(|n| if *n > 0.999 { 1. } else { 0. }).collect(); let part = |f: &dyn Fn(usize) -> f32| mean(&(0..w * h).map(f).collect::<Vec<_>>(), w, h, r);
+    let (one, two, n) = (part(&|i| clear[i] * grey[i]), part(&|i| clear[i] * grey[i] * grey[i]), mean(&clear, w, h, r)); let motley: Vec<f32> = (0..w * h).map(|i| if n[i] < 0.02 { 0. } else { let m = one[i] / n[i]; let t = (((two[i] / n[i] - m * m).max(0.).sqrt() - 0.10) / 0.12).clamp(0., 1.); t * t * (3. - 2. * t) }).collect();
+    for i in 0..w * h { if motley[i] > 0. && yes[i] <= 0.999 && no[i] <= 0.999 { let t = ((start[i] - 0.3) / 0.4).clamp(0., 1.); start[i] += (t * t * (3. - 2. * t) - start[i]) * motley[i]; x[i] = start[i]; } }
     let inner = |i: usize| i % w > 1 && i % w < w - 2 && i / w > 1 && i / w < h - 2; let open: Vec<u32> = (0..w * h).filter(|i| inner(*i) && yes[*i] <= 0.999 && no[*i] <= 0.999).map(|i| i as u32).collect(); if open.is_empty() { return Fine { img, a: x }; }
     let mut slot = vec![u32::MAX; w * h]; let mut spots = vec![]; let mut e = Edge { rgb: &rgb, w, spots: vec![], patches: vec![], slot: vec![], open };
     for i in &e.open { for q in e.near(*i as usize) { if slot[q] == u32::MAX { slot[q] = spots.len() as u32; spots.push(q as u32); } } }
@@ -86,7 +101,7 @@ pub fn strands(img: &RgbaImage, rough: &Rough) -> Fine {
     chunks(&mut patches, |n, p| { let near = e.near(spots[n] as usize); for i in near { for c in 0..3 { p.m[c] += rgb[i][c] / 9.; } } let mut s = [0f64; 6]; for i in near { let d = [0, 1, 2].map(|c| (rgb[i][c] - p.m[c]) as f64); for (s, (a, b)) in s.iter_mut().zip([(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]) { *s += d[a] * d[b] / 9.; } }
         let [a, b, c, d, f, g] = s; let (a, d, g) = (a + EPS as f64, d + EPS as f64, g + EPS as f64); let (x, y, z) = (d * g - f * f, c * f - b * g, b * f - c * d); let t = 1. / (a * x + b * y + c * z); p.v = [x, y, z, a * g - c * c, b * c - a * f, a * d - b * b].map(|v| (v * t) as f32); });
     e.spots = spots; e.patches = patches; e.slot = slot;
-    let trust: Vec<f32> = e.open.iter().map(|i| TRUST * (1. - 0.5 * doubt[*i as usize])).collect(); let trust = &trust;
+    let trust: Vec<f32> = e.open.iter().map(|i| TRUST * (1. + 25. * doubt[*i as usize]) * (1. + 80. * motley[*i as usize])).collect(); let trust = &trust;
     // сопряжённые градиенты: на каждом шаге все спорные точки договариваются с соседями
     let n = e.open.len(); let mut lines = vec![Line::default(); e.spots.len()]; let mut q = vec![0f32; n]; let e = &e;
     let mut weight = vec![0f32; n]; chunks(&mut weight, |n, o| { let i = e.open[n] as usize; let mut s = trust[n]; for q in e.near(i) { let p = &e.patches[e.slot[q] as usize]; let d = [0, 1, 2].map(|c| rgb[i][c] - p.m[c]); let v = p.v; s += 1. - (1. + d[0] * (v[0] * d[0] + 2. * (v[1] * d[1] + v[2] * d[2])) + d[1] * (v[3] * d[1] + 2. * v[4] * d[2]) + v[5] * d[2] * d[2]) / 9.; } *o = 1. / s.max(1e-4); });
