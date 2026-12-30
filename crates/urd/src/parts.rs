@@ -43,9 +43,50 @@ pub fn step(ui: &Ui, s: &Skin, at: Pos2, icon: Icon, text: &str, on: bool) -> Re
     focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::RadioButton, true, on, text)); resp
 }
 
+/// Инструмент верхнего ряда
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tool { Leaf, Crop, Pick, Split, Fit, One, Story, Back, Forth, Open, Save, Done }
+impl Tool {
+    fn draw(self, p: &Painter, o: Pos2, c: Color32) {
+        const Z: f32 = 1.12; let k = Stroke::new(1.6, c); let at = |x: f32, y: f32| o + vec2(x, y) * Z; let line = |v: &[(f32, f32)]| { p.add(Shape::line(v.iter().map(|(x, y)| at(*x, *y)).collect(), k)); };
+        let arc = |x: f32, y: f32, r: f32, a: f32, b: f32| -> Vec<(f32, f32)> { (0..=16).map(|i| { let t = (a + (b - a) * i as f32 / 16.).to_radians(); (x + r * t.cos(), y + r * t.sin()) }).collect() };
+        match self {
+            Tool::Leaf => { line(&[(7., 4.), (17., 4.), (17., 20.), (7., 20.), (7., 4.)]); line(&[(4.5, 6.5), (1.5, 5.), (1.5, 19.), (4.5, 17.5)]); line(&[(19.5, 6.5), (22.5, 5.), (22.5, 19.), (19.5, 17.5)]); }
+            Tool::Crop => { line(&[(6., 1.5), (6., 18.), (22.5, 18.)]); line(&[(1.5, 6.), (18., 6.), (18., 22.5)]); }
+            Tool::Pick => { line(&[(3., 21.), (4., 16.5), (12.5, 8.), (16., 11.5), (7.5, 20.), (3., 21.)]); line(&[(11., 6.5), (17.5, 13.)]); line(&[(13.5, 8.), (17.2, 3.7), (18.9, 3.), (20.4, 3.6), (21., 5.1), (20.3, 6.8), (16., 10.5)]); }
+            Tool::Split => { p.rect_filled(Rect::from_min_max(at(3., 5.), at(12., 19.)), 0., c.gamma_multiply(0.38)); line(&[(3., 5.), (21., 5.), (21., 19.), (3., 19.), (3., 5.)]); line(&[(12., 1.5), (12., 22.5)]); }
+            Tool::Fit => for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] { line(&[(12. + 4. * x, 12. + 8. * y), (12. + 9. * x, 12. + 8. * y), (12. + 9. * x, 12. + 3.5 * y)]); },
+            Tool::One => { p.text(at(12., 12.), Align2::CENTER_CENTER, "1:1", egui::FontId::proportional(17.), c); }
+            Tool::Story => { line(&arc(12.5, 12., 8.5, -160., 150.)); line(&[(1.8, 5.2), (4.5, 9.2), (8.9, 7.4)]); line(&[(12.5, 7.), (12.5, 12.4), (16., 14.6)]); }
+            Tool::Back | Tool::Forth => { let f = |x: f32| if self == Tool::Back { x } else { 24. - x }; let mut v = vec![(4., 9.5)]; v.extend(arc(14.5, 14.5, 5., -90., 90.)); v.push((8.5, 19.5)); let v: Vec<_> = v.into_iter().map(|(x, y)| (f(x), y)).collect(); line(&v); line(&[(f(8.5), 5.), (f(4.), 9.5), (f(8.5), 14.)]); }
+            Tool::Open => line(&[(2., 19.5), (2., 5.), (9., 5.), (11.5, 8.), (22., 8.), (22., 19.5), (2., 19.5)]),
+            Tool::Save => { line(&[(12., 2.5), (12., 15.)]); line(&[(6.8, 10.), (12., 15.2), (17.2, 10.)]); line(&[(3., 15.5), (3., 21.), (21., 21.), (21., 15.5)]); }
+            Tool::Done => line(&[(3.5, 12.5), (9.5, 18.5), (20.5, 6.)]),
+        }
+    }
+}
+pub const TOOL: f32 = 40.;
+pub fn tool(ui: &Ui, s: &Skin, at: Pos2, what: Tool, name: &str, live: bool, on: bool) -> Response {
+    let r = Rect::from_min_size(at, vec2(TOOL, 44.)); let resp = ui.interact(r, Id::unique(("tool", name)), if live { Sense::click() } else { Sense::hover() }); if live { hand(ui, &resp); }
+    let ink = if !live { s.line } else if on || resp.hovered() { s.text } else { s.soft }; what.draw(ui.painter(), r.center() - vec2(12., 12.) * 1.12, ink); if on { cut(ui.painter(), r.left() + 6., r.bottom() + 1., r.width() - 6., 2.4, s.accent); }
+    focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::Button, live, on, name)); resp.on_hover_text(name)
+}
+
+/// Заголовок раздела: щёлкнул, раскрылся. Возвращает щелчок по нему и щелчок по сбросу
+pub fn section(ui: &mut Ui, s: &Skin, wide: f32, name: &str, open: bool, touched: bool) -> (bool, bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(wide, 42.), Sense::hover()); let p = ui.painter(); p.hline(r.x_range(), r.top(), Stroke::new(1., s.line)); let y = r.center().y + 1.; let head = Rect::from_min_max(r.min, pos2(r.right() - 34., r.bottom())); let resp = ui.interact(head, Id::unique(("section", name)), Sense::click()); hand(ui, &resp);
+    let ink = if resp.hovered() || open { s.text } else { s.soft }; let o = pos2(r.left() + 6., y); let v = if open { [vec2(-5., -2.5), vec2(0., 2.5), vec2(5., -2.5)] } else { [vec2(-2.5, -5.), vec2(2.5, 0.), vec2(-2.5, 5.)] }; p.add(Shape::line(v.iter().map(|d| o + *d).collect(), Stroke::new(1.5, ink)));
+    p.text(pos2(r.left() + 22., y), Align2::LEFT_CENTER, name, s.body(), ink); focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::Button, true, open, name)); let mut back = false;
+    if touched {
+        let b = Rect::from_center_size(pos2(r.right() - 13., y), vec2(28., 28.)); let resp = ui.interact(b, Id::unique(("reset", name)), Sense::click()); hand(ui, &resp); let c = if resp.hovered() { s.text } else { s.accent }; let k = Stroke::new(1.5, c); let o = b.center();
+        p.add(Shape::line((0..=16).map(|i| { let a = (-140. + 290. * i as f32 / 16.0f32).to_radians(); o + vec2(a.cos(), a.sin()) * 6.5 }).collect(), k)); p.add(Shape::line(vec![o + vec2(-7.5, -8.), o + vec2(-5.4, -4.2), o + vec2(-1.4, -5.)], k)); back = resp.on_hover_text("Сбросить раздел").clicked();
+    }
+    (resp.clicked(), back)
+}
+
 /// Подпись, значение и линия с риской. Двойной щелчок возвращает `home`
 pub fn slider(ui: &Ui, s: &Skin, at: Pos2, wide: f32, name: &str, value: &mut f32, lo: f32, hi: f32, home: f32, show: impl Fn(f32) -> String) -> Response {
-    let rect = Rect::from_min_size(at, vec2(wide, 54.)); let mut resp = ui.interact(rect, Id::unique(("slider", name)), Sense::click_and_drag()); hand(ui, &resp); let (x0, x1, y) = (rect.left() + 2., rect.right() - 2., rect.top() + 40.);
+    let rect = Rect::from_min_size(at, vec2(wide, 46.)); let mut resp = ui.interact(rect, Id::unique(("slider", name)), Sense::click_and_drag()); hand(ui, &resp); let (x0, x1, y) = (rect.left() + 2., rect.right() - 2., rect.top() + 34.);
     if resp.double_clicked() { *value = home; resp.mark_changed(); }
     else if (resp.dragged() || resp.clicked()) && let Some(p) = resp.interact_pointer_pos() { *value = egui::remap_clamp(p.x, x0..=x1, lo..=hi); if (*value - home).abs() < (hi - lo) * 0.012 { *value = home; } resp.mark_changed(); }
     if resp.has_focus() { let d = ui.input(|i| i.key_pressed(egui::Key::ArrowRight) as i32 - i.key_pressed(egui::Key::ArrowLeft) as i32); if d != 0 { *value = (*value + d as f32 * (hi - lo) / 60.).clamp(lo, hi); resp.mark_changed(); } }
@@ -53,7 +94,7 @@ pub fn slider(ui: &Ui, s: &Skin, at: Pos2, wide: f32, name: &str, value: &mut f3
     p.text(rect.left_top(), Align2::LEFT_TOP, name, s.body(), s.soft); p.text(rect.right_top(), Align2::RIGHT_TOP, show(*value), s.body(), s.text);
     for (a, b) in [(x0, x - 6.), (x + 6., x1)] { if b > a { p.hline(a..=b, y, Stroke::new(1., s.mute)); } }
     if (x - h).abs() > 12. { cut(p, h, y, x - h - 6. * (x - h).signum(), 2.6, s.accent); }
-    p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(4., if resp.hovered() || resp.dragged() { 25. } else { 22. })), 0., s.text);
+    p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(4., if resp.hovered() || resp.dragged() { 21. } else { 18. })), 0., s.text);
     focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, name)); resp
 }
 

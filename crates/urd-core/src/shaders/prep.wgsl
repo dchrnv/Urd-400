@@ -19,3 +19,18 @@
   let e = v.uv - .5; let a = .5 + e * U.p[1].x + U.p[0].xy; let b = .5 + e * U.p[1].y + U.p[0].zw; let c = vec3f(tap(t0, a).r, tap(t0, v.uv).g, tap(t0, b).b);
   let i = vec3f(f32(all(a > vec2f(0.)) && all(a < vec2f(1.))), 1., f32(all(b > vec2f(0.)) && all(b < vec2f(1.)))); return vec4f(c * i + (1. - i) * .9, 1.);
 }
+
+// свет и цвет. p0: контраст, света, тени, белые   p1: чёрные, сочность, насыщенность, экспозиция   p2: баланс белого
+fn hill(p: f32) -> f32 { let q = clamp(p, 0., 1.); return 9.5 * q * (1. - q) * (1. - q) * (1. - q); }
+fn bend(p0: f32) -> f32 {
+  var p = p0; let k = U.p[0];
+  if (p < 1.) { let e = 1. + select(.5, .7, k.x > 0.) * k.x; let m = .46; p = select(1. - (1. - m) * pow((1. - p) / (1. - m), e), m * pow(p / m, e), p < m); }
+  p += k.z * select(.09, .18, k.z > 0.) * hill(p); if (k.y > 0.) { p += k.y * .09 * hill(1. - p); } else if (p > .6) { let t = (p - .6) / .4; p = .6 + .4 * t / (1. - k.y * .42 * t); }
+  p += k.w * .16 * p * p; let d = 1. - clamp(p, 0., 1.); return max(p + U.p[1].x * .10 * d * d * d * d, 0.);
+}
+@fragment fn adjust(v: V) -> @location(0) vec4f {
+  var c = max(tap(t0, v.uv), vec3f(0.)) * U.p[2].xyz; let e = U.p[1].w; let y = dot(c, LW) * e; let n = pow(bend(pow(max(y, 0.), 1. / 2.2)), 2.2);
+  // чёрное без цвета поднимается серым
+  c = (c * e * n + vec3f(1e-4) * n) / (y + 1e-4) / e;
+  let l = dot(c, LW); let hi = max(c.r, max(c.g, c.b)); let s = (hi - min(c.r, min(c.g, c.b))) / max(hi, 1e-5); return vec4f(max(mix(vec3f(l), c, max((1. + U.p[1].z) * (1. + U.p[1].y * (1. - s) * .9), 0.)), vec3f(0.)), 1.);
+}

@@ -1,5 +1,5 @@
 //! Дерево изменений одного снимка. Вернулся назад и пошёл иначе: прежняя ветка остаётся.
-use urd_core::{FILMS, LENSES, PAPERS, Recipe};
+use urd_core::{FILMS, LENSES, Light, PAPERS, Recipe};
 
 pub struct Node { pub recipe: Recipe, pub name: String, kind: &'static str, up: Option<usize>, down: Vec<usize>,
     /// куда ведёт «Вперёд»
@@ -47,15 +47,20 @@ pub fn stop(l: usize, open: f32) -> String { let s = LENSES[l].stop(open); forma
 pub fn deep(v: f32) -> &'static str { if v < 0.25 { "пейзаж" } else if v > 0.75 { "портрет" } else { "между" } }
 pub fn size(v: f32) -> String { if v == 1. { "настоящий".into() } else if v < 9.95 { format!("×{v:.1}").replace('.', ",") } else { format!("×{v:.0}") } }
 
+type Part = (&'static str, &'static str, fn(&Light) -> f32);
+const LIGHT: [Part; 9] = [("warm", "Тепло", |l| l.warm), ("tint", "Оттенок", |l| l.tint), ("contrast", "Контраст", |l| l.contrast), ("high", "Света", |l| l.high), ("low", "Тени", |l| l.low), ("white", "Белые", |l| l.white), ("black", "Чёрные", |l| l.black), ("vivid", "Сочность", |l| l.vivid), ("sat", "Насыщенность", |l| l.sat)];
+
 /// Что изменилось, словами
 fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
-    let light = |r: &Recipe| r.ev == 0. && r.cmy == [0.; 3];
+    let light = |r: &Recipe| r.ev == 0. && r.cmy == [0.; 3] && r.light == Light::default();
     if a.paper != b.paper { return ("paper", PAPERS[b.paper].name.into()); }
     if a.film != b.film { return ("film", FILMS[b.film].name.into()); }
     if a.lens != b.lens { return ("lens", b.lens.map_or("Без объектива".into(), |l| LENSES[l].name.into())); }
     if !light(a) && light(b) { return ("light", "Свет без правки".into()); }
     if a.ev != b.ev { return ("ev", format!("Экспозиция {}", signed(b.ev, 1., 1))); }
     for (i, (k, n)) in [("c", "Голубой"), ("m", "Пурпурный"), ("y", "Жёлтый")].into_iter().enumerate() { if a.cmy[i] != b.cmy[i] { return (k, format!("{n} {}", signed(b.cmy[i], 100., 0))); } }
+    for (k, n, f) in LIGHT { let v = f(&b.light); if f(&a.light) != v { return (k, format!("{n} {}", signed(v, 100., 0))); } }
+    if a.cut != b.cut { return if a.cut.turn != b.cut.turn && a.cut.quarter == b.cut.quarter && a.cut.flip == b.cut.flip { ("cut", format!("Горизонт {}°", signed(b.cut.turn, 1., 1))) } else { ("cut", "Кадр".into()) }; }
     if a.open != b.open { return ("open", format!("Диафрагма {}", b.lens.map_or(String::new(), |l| stop(l, b.open)))); }
     if a.mm != b.mm { return ("mm", format!("Фокусное {:.0} мм", b.mm)); }
     if a.deep != b.deep { return ("deep", format!("Глубина: {}", deep(b.deep))); }

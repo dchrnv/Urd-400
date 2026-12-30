@@ -1,12 +1,14 @@
 //! Движок Urd 400. Снимок проявляется на видеокарте в четыре шага: сцена, объектив, узор, отпечаток.
 //! Окна здесь нет: одним и тем же движком пользуются программа, командная строка и будущая сборка для Android.
 
+mod frame;
 pub mod depth;
 mod film;
 mod figure;
 mod lens;
 mod net;
 mod paper;
+pub use frame::{Cut, Window};
 pub use film::{Crystal, FILMS, Film};
 pub use lens::{LENSES, Lens};
 pub use paper::{MIRROR, PAPERS, Paper};
@@ -27,7 +29,7 @@ type Data = [[f32; 4]; 20];
 
 struct Tex { view: wgpu::TextureView, raw: wgpu::Texture, w: u32, h: u32 }
 
-struct Pipes { linear: wgpu::RenderPipeline, copy: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, high: wgpu::RenderPipeline, film: wgpu::RenderPipeline, grain: wgpu::RenderPipeline, view: wgpu::RenderPipeline,
+struct Pipes { adjust: wgpu::RenderPipeline, linear: wgpu::RenderPipeline, copy: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, high: wgpu::RenderPipeline, film: wgpu::RenderPipeline, grain: wgpu::RenderPipeline, view: wgpu::RenderPipeline,
     three: wgpu::RenderPipeline, split: wgpu::RenderPipeline, down: wgpu::RenderPipeline, grow: wgpu::RenderPipeline, pack: wgpu::RenderPipeline, far: wgpu::RenderPipeline, near: wgpu::RenderPipeline, join: wgpu::RenderPipeline, over: wgpu::RenderPipeline, cut: wgpu::RenderPipeline, warp: wgpu::RenderPipeline, clean: wgpu::RenderPipeline, glass: wgpu::RenderPipeline }
 
 pub struct Engine { device: wgpu::Device, queue: wgpu::Queue, layout: wgpu::BindGroupLayout, sampler: wgpu::Sampler, pipes: Pipes, blank: Tex }
@@ -41,11 +43,22 @@ impl Photo { pub fn depth(&self) -> Option<&Arc<depth::Depth>> { self.depth.get(
 /// Свет, прошедший через объектив
 pub struct Scene { tex: Option<Tex> }
 
+/// Свет и цвет снимка до плёнки, всё от -1 до 1
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Light { pub contrast: f32, pub high: f32, pub low: f32, pub white: f32, pub black: f32, pub warm: f32, pub tint: f32, pub vivid: f32, pub sat: f32 }
+impl Light {
+    fn list(&self) -> [f32; 9] { [self.contrast, self.high, self.low, self.white, self.black, self.warm, self.tint, self.vivid, self.sat] }
+    /// Баланс белого, при котором этот цвет (линейный) станет серым
+    pub fn grey(&mut self, c: [f32; 3]) { let l = c.map(|v| v.max(1e-4).log2()); self.warm = ((l[2] - l[0]) / 1.6).clamp(-1., 1.); self.tint = ((2. * l[1] - l[0] - l[2]) / 1.5).clamp(-1., 1.); }
+}
+
 /// Рецепт: всё, что пользователь выбрал
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Recipe {
     /// сцена: экспозиция в ступенях и три цветных стекла, от -1 до 1
-    pub ev: f32, pub cmy: [f32; 3],
+    pub ev: f32, pub cmy: [f32; 3], pub light: Light,
+    /// кадр; `uncut`: показать снимок весь, пока его выбирают
+    pub cut: Cut, pub uncut: bool,
     /// объектив; None: снимок как есть
     pub lens: Option<usize>,
     /// диафрагма: 0 закрыта, 1 открыта до конца
@@ -61,7 +74,7 @@ pub struct Recipe {
     /// отпечаток: материал, фактура, возраст, край, наклон
     pub paper: usize, pub tex: f32, pub age: f32, pub edge: f32, pub tilt: f32,
 }
-impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 0, grain: true, grain_size: 1., mesh: 0.6, paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
+impl Default for Recipe { fn default() -> Self { Recipe { ev: 0., cmy: [0.; 3], light: Light::default(), cut: Cut::default(), uncut: false, lens: None, open: 0.8, deep: 1., focus: [0.5, 0.5, 0.8], mm: 50., film: 0, grain: true, grain_size: 1., mesh: 0.6, paper: 0, tex: 0.6, age: 0.35, edge: 0.6, tilt: 0. } } }
 impl Recipe {
     /// Что на самом деле в камере: старый способ приносит свою эмульсию, трём пластинкам нужен цвет
     fn film(&self) -> Film {
@@ -72,7 +85,9 @@ impl Recipe {
     /// Всё, от чего зависит объектив: пока оно то же, проходить стекло заново не нужно
     pub fn glass(&self) -> Option<(usize, [u32; 6])> { self.lens.map(|l| (l, [self.open, self.deep, self.mm, self.focus[0], self.focus[1], self.focus[2]].map(f32::to_bits))) }
     /// Всё, от чего зависит отпечаток без зерна
-    pub fn tone(&self) -> (usize, bool, bool, [u32; 5]) { (self.film, PAPERS[self.paper].blind, self.paper == paper::THREE, [self.ev, self.cmy[0], self.cmy[1], self.cmy[2], if self.paper == paper::THREE { self.age } else { 0. }].map(f32::to_bits)) }
+    pub fn tone(&self) -> (usize, bool, bool, [u32; 5], [u32; 9]) { (self.film, PAPERS[self.paper].blind, self.paper == paper::THREE, [self.ev, self.cmy[0], self.cmy[1], self.cmy[2], if self.paper == paper::THREE { self.age } else { 0. }].map(f32::to_bits), self.light.list().map(f32::to_bits)) }
+    /// Что с плёнки попадает на бумагу
+    pub fn window(&self, w: u32, h: u32) -> Window { let k = FRAME_UM / w.max(h) as f32; let f = [w as f32 * k, h as f32 * k]; if self.uncut { self.cut.whole(f).0 } else { self.cut.window(f) } }
 }
 
 /// Отпечаток без зерна: по нему раскладываются кристаллы
@@ -109,7 +124,7 @@ impl Engine {
             fragment: Some(wgpu::FragmentState { module: m, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
             multiview_mask: None, cache: None,
         });
-        let pipes = Pipes { linear: pipe(&prep, "linear", WORK), copy: pipe(&prep, "copy", WORK), blur: pipe(&prep, "blur", WORK), high: pipe(&prep, "high", WORK), film: pipe(&film, "film", WORK), grain: pipe(&grain, "grain", ACC), view: pipe(&grain, "view", OUT),
+        let pipes = Pipes { adjust: pipe(&prep, "adjust", WORK), linear: pipe(&prep, "linear", WORK), copy: pipe(&prep, "copy", WORK), blur: pipe(&prep, "blur", WORK), high: pipe(&prep, "high", WORK), film: pipe(&film, "film", WORK), grain: pipe(&grain, "grain", ACC), view: pipe(&grain, "view", OUT),
             three: pipe(&prep, "three", WORK), split: pipe(&lens, "split", WORK), down: pipe(&lens, "down", WORK), grow: pipe(&lens, "grow", WORK), pack: pipe(&lens, "pack", WORK), far: pipe(&lens, "far", WORK), near: pipe(&lens, "near", WORK), join: pipe(&lens, "join", WORK), over: pipe(&lens, "over", WORK), cut: pipe(&lens, "cut", WORK), warp: pipe(&lens, "warp", WORK), clean: pipe(&lens, "clean", WORK), glass: pipe(&lens, "glass", WORK) };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let blank = make(&device, 1, 1, WORK);
@@ -213,7 +228,11 @@ impl Engine {
 
     /// Проявить и напечатать, пока без зерна
     pub fn develop(&self, photo: &Photo, scene: &Scene, r: &Recipe) -> Print {
-        let light = scene.tex.as_ref().unwrap_or(&photo.linear); let three; let light = if r.paper == paper::THREE {
+        let light = scene.tex.as_ref().unwrap_or(&photo.linear); let set; let light = if r.light != Light::default() {
+            let l = r.light; let mut p: Data = [[0.; 4]; 20]; p[0] = [l.contrast, l.high, l.low, l.white]; p[1] = [l.black, l.vivid, l.sat, r.ev.exp2()];
+            let g = [0.8 * l.warm + 0.25 * l.tint, -0.5 * l.tint, -0.8 * l.warm + 0.25 * l.tint].map(f32::exp2); let y = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2]; p[2] = [g[0] / y, g[1] / y, g[2] / y, 0.];
+            set = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.adjust, &set, &p, &[light], None, true); &set } else { light };
+        let three; let light = if r.paper == paper::THREE {
             let (a, mut p) = (0.0016 + 0.010 * r.age, [[0.; 4]; 20]); p[0] = [a, -a * 0.45, -a * 0.7, a * 0.8]; p[1] = [1. + a * 0.4, 1. - a * 0.5, 0., 0.]; three = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.three, &three, &p, &[light], None, true); &three
         } else { light };
         let f = &r.film(); let long = photo.w.max(photo.h) as f32; let um = FRAME_UM / long;
@@ -230,16 +249,16 @@ impl Engine {
     fn frame(photo: &Photo) -> [f32; 2] { let k = FRAME_UM / photo.w.max(photo.h) as f32; [photo.w as f32 * k, photo.h as f32 * k] }
     fn need(um: f32, r: f32) -> u32 { (5. * (um / r).powi(2)).clamp(24., MOST as f32) as u32 }
 
-    /// Одна порция работы. Возвращает долю готовности: 1.0 значит, что снимок проявился
-    pub fn show(&self, s: &mut Screen, photo: &Photo, print: &Print, r: &Recipe, look: Look, original: bool, portion: u32) -> f32 {
-        let f = &r.film(); let rad = r.radius(); let need = if r.grain && !original && !FILMS[r.film].is_bare() { Self::need(look.um, if f.is_mesh() { rad * 0.3 } else { rad }) } else { 0 };
+    /// Одна порция работы. `before`: какая доля экрана слева показывает исходный снимок. Возвращает долю готовности: 1.0 значит, что снимок проявился
+    pub fn show(&self, s: &mut Screen, photo: &Photo, print: &Print, r: &Recipe, look: Look, before: f32, portion: u32) -> f32 {
+        let f = &r.film(); let rad = r.radius(); let need = if r.grain && before < 1. && !FILMS[r.film].is_bare() { Self::need(look.um, if f.is_mesh() { rad * 0.3 } else { rad }) } else { 0 };
         // фактура ложится поверх готовых зёрен, заново их набирать незачем
-        let dress = Some([r.tex, r.age, r.edge, r.tilt, r.mesh]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., mesh: 0., ..*r }, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
+        let dress = Some([r.tex, r.age, r.edge, r.tilt, r.mesh]); let worn = s.dress == dress; s.dress = dress; let key = Some((print.id, look, Recipe { tex: 0., age: 0., edge: 0., tilt: 0., mesh: 0., ..*r }, before.to_bits(), s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
         if !fresh && worn && s.count >= need { return 1.; }
-        let fr = Self::frame(photo); let cs = 4. * rad; let (cx, cy) = (look.x * fr[0], look.y * fr[1]); let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
+        let fr = Self::frame(photo); let win = r.window(photo.w, photo.h); let cs = 4. * rad; let at = win.film([look.x, look.y]); let (cx, cy) = (at[0] * fr[0], at[1] * fr[1]); let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
         let mut p: Data = [[0.; 4]; 20]; p[0] = [s.w as f32, s.h as f32, look.um, rad]; p[1] = [fr[0], fr[1], cx, cy];
         p[2] = [cx - ix * cs, cy - iy * cs, cs, f.crystal.code()];
-        p[4] = [if f.mono { 0. } else { 1. }, need as f32, original as u32 as f32, if f.is_mesh() { r.mesh } else { 1. }]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7][0] = r.tilt;
+        p[4] = [if f.mono { 0. } else { 1. }, need as f32, before, if f.is_mesh() { r.mesh } else { 1. }]; p[5] = s.bench; p[6] = [if r.paper == paper::THREE { 0. } else { r.paper as f32 }, r.tex, r.age, r.edge]; p[7][0] = r.tilt; p[8] = win.m; p[9] = [win.s[0], win.s[1], look.x * win.s[0], look.y * win.s[1]];
         if s.count < need {
             let n = portion.clamp(1, need - s.count); p[3] = [ix, iy, n as f32, s.count as f32];
             self.draw(&self.pipes.grain, &s.acc[1 - s.cur], &p, &[&print.tone], Some(&s.acc[s.cur]), true); s.cur = 1 - s.cur; s.count += n;
@@ -250,11 +269,11 @@ impl Engine {
 
     /// Готовый снимок в полном размере, плитками. `progress` получает долю готового и может остановить работу, вернув false
     pub fn render(&self, photo: &Photo, r: &Recipe, mut progress: impl FnMut(f32) -> bool) -> Option<image::RgbaImage> {
-        const T: u32 = 512; let print = self.develop(photo, &self.expose(photo, r), r); let (w, h) = (photo.w, photo.h); let mut out = image::RgbaImage::new(w, h);
-        let um = FRAME_UM / w.max(h) as f32; let (nx, ny) = (w.div_ceil(T), h.div_ceil(T)); let mut s = self.screen(T, T);
+        const T: u32 = 512; let print = self.develop(photo, &self.expose(photo, r), r); let um = FRAME_UM / photo.w.max(photo.h) as f32; let win = r.window(photo.w, photo.h); let (w, h) = ((win.s[0] / um).round().max(1.) as u32, (win.s[1] / um).round().max(1.) as u32); let mut out = image::RgbaImage::new(w, h);
+        let (nx, ny) = (w.div_ceil(T), h.div_ceil(T)); let mut s = self.screen(T, T);
         for ty in 0..ny { for tx in 0..nx {
             let (x0, y0) = (tx * T, ty * T); let look = Look { x: (x0 + T / 2) as f32 / w as f32, y: (y0 + T / 2) as f32 / h as f32, um };
-            while self.show(&mut s, photo, &print, r, look, false, 48) < 1. { let _ = self.device.poll(wgpu::PollType::wait_indefinitely()); }
+            while self.show(&mut s, photo, &print, r, look, 0., 48) < 1. { let _ = self.device.poll(wgpu::PollType::wait_indefinitely()); }
             let tile = self.read(&s.out); let (tw, th) = (T.min(w - x0), T.min(h - y0));
             image::imageops::replace(&mut out, &*image::imageops::crop_imm(&tile, 0, 0, tw, th), x0 as i64, y0 as i64);
             if !progress((ty * nx + tx + 1) as f32 / (nx * ny) as f32) { return None; }

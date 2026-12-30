@@ -1,9 +1,9 @@
 //! Окно: шаги слева, ручки справа, выбор внизу, снимок посередине. Поверхность одна, ничего не лежит поверх снимка.
 use eframe::{egui, egui_wgpu};
-use crate::{carousel::{self, Pose, Reel}, files, history::{self, History}, parts::{self, Icon}, skin::{self, SKINS, Skin}};
-use egui::{Align2, Color32, Key, Rect, Sense, TextureId, Vec2, pos2, vec2};
+use crate::{carousel::{self, Pose, Reel}, crop::{self, Crop}, files, history::{self, History}, parts::{self, Icon, Tool}, skin::{self, SKINS, Skin}};
+use egui::{Align2, Color32, Key, Pos2, Rect, Sense, TextureId, Vec2, pos2, vec2};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, mpsc::{Receiver, Sender, channel}}};
-use urd_core::{Engine, FILMS, FRAME_UM, LENSES, Look, MIRROR, OUT, PAPERS, Photo, Print, Recipe, Scene, Screen, depth::{self, Depth}, wgpu};
+use urd_core::{Cut, Engine, FILMS, FRAME_UM, LENSES, Light, Look, MIRROR, OUT, PAPERS, Photo, Print, Recipe, Scene, Screen, depth::{self, Depth}, wgpu};
 
 /// самое сильное увеличение: микрон плёнки в одном пикселе экрана
 const DEEP: f32 = 0.028;
@@ -22,7 +22,7 @@ type Pair = (image::RgbaImage, image::RgbaImage);
 enum News { Deep(PathBuf, Arc<Depth>), Opened(PathBuf, Result<Pair, String>), Small(PathBuf, Option<image::RgbaImage>), Big(PathBuf, Option<image::RgbaImage>), Progress(f32), Saved(Result<PathBuf, String>), Nothing }
 
 type Glass = (Option<(usize, [u32; 6])>, bool);
-type Tone = (usize, bool, bool, [u32; 5]);
+type Tone = (usize, bool, bool, [u32; 5], [u32; 9]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Scene, Lens, Grain, Print }
@@ -45,6 +45,8 @@ struct App {
     reel: Option<Reel>, mid: Option<Photo>, cards: Vec<Card>, dealt: Option<(Step, u32, u32, bool)>, big: HashMap<PathBuf, Option<egui::TextureHandle>>, loading: Vec<PathBuf>, samples: Vec<PathBuf>,
     /// у каждого снимка свой рецепт, пока открыта программа; `knew`: у открытого он уже был
     kept: HashMap<PathBuf, (History, bool)>, knew: bool, tale: History, tale_top: bool, telling: bool,
+    /// инструменты: кадр, пипетка, граница между «до» и «после»; `open`: какие разделы справа раскрыты
+    crop: Option<Crop>, picking: bool, split: Option<f32>, sliding: bool, open: u32,
 }
 
 pub fn run(first: Option<PathBuf>) -> eframe::Result {
@@ -55,7 +57,7 @@ pub fn run(first: Option<PathBuf>) -> eframe::Result {
         let (back, ctx) = (tx.clone(), cc.egui_ctx.clone());
         std::thread::spawn(move || { for p in queue { let s = files::open(&p).ok().map(|i| files::small(&i)); if back.send(News::Small(p, s)).is_err() { break; } ctx.request_repaint(); } });
         let mark = image::load_from_memory(include_bytes!("mark.png"))?.into_rgba8(); let mark = cc.egui_ctx.load_texture("mark", egui::ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR });
-        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: std::array::from_fn(|i| FILMS[i].home()), aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept: HashMap::new(), knew: false, tale: History::new(Recipe::default()), tale_top: true, telling: false };
+        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: std::array::from_fn(|i| FILMS[i].home()), aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept: HashMap::new(), knew: false, tale: History::new(Recipe::default()), tale_top: true, telling: false, crop: None, picking: false, split: None, sliding: false, open: 0b111001 };
         if let Some(p) = first { app.open(p, &cc.egui_ctx); } else { app.step = Step::Scene; app.show_samples(); }
         Ok(Box::new(app))
     }))
@@ -100,7 +102,7 @@ impl App {
             News::Opened(p, Ok((img, small))) => {
                 if self.photo.is_some() { let seen = self.knew || self.photo.as_ref().is_some_and(|p| p.depth().is_some()); let tale = std::mem::replace(&mut self.tale, History::new(Recipe::default())); self.kept.insert(self.path.clone(), (tale, seen)); }
                 (self.tale, self.knew) = self.kept.remove(&p).unwrap_or_else(|| (History::new(Recipe::default()), false)); self.wear();
-                self.photo = Some(Arc::new(self.engine.load(&img, VIEW))); self.tiny = Some(self.engine.load(&small, VIEW)); self.lit = None; self.tried = None; self.mid = None; self.dealt = None; self.reel = None; self.fit = true; self.word.clear();
+                self.photo = Some(Arc::new(self.engine.load(&img, VIEW))); self.tiny = Some(self.engine.load(&small, VIEW)); self.lit = None; self.tried = None; self.mid = None; self.dealt = None; self.reel = None; self.crop = None; self.picking = false; self.fit = true; self.word.clear();
                 let full = Arc::new(img); self.full = Some(full.clone()); let (tx, wake, q) = (self.tx.clone(), ctx.clone(), p.clone()); std::thread::spawn(move || { let d = Arc::new(depth::look(&full)); let _ = tx.send(News::Deep(q, d)); wake.request_repaint(); });
                 if !self.shelf.contains(&p) { self.shelf = files::beside(&p); self.small.clear(); }
                 self.small.insert(p.clone(), Some(picture_of(ctx, &small))); self.path = p; self.reveal = true;
@@ -119,9 +121,27 @@ impl App {
     fn wear(&mut self) { self.recipe = *self.tale.recipe(); let r = &self.recipe; if !FILMS[r.film].is_bare() { self.sizes[r.film] = if r.grain { r.grain_size } else { 0. }; } self.tale_top = true; }
     fn visit(&mut self, i: Option<usize>) { if let Some(i) = i { self.tale.go(i); self.wear(); self.reveal = true; } }
     /// Записывает правку, когда рука её отпустила
-    fn note(&mut self, ctx: &egui::Context) { if self.photo.is_some() && !ctx.input(|i| i.pointer.any_down()) && self.tale.note(&self.recipe, ctx.input(|i| i.time)) { self.tale_top = true; ctx.request_repaint(); } }
+    fn note(&mut self, ctx: &egui::Context) { if self.photo.is_some() && self.crop.is_none() && !ctx.input(|i| i.pointer.any_down()) && self.tale.note(&self.recipe, ctx.input(|i| i.time)) { self.tale_top = true; ctx.request_repaint(); } }
+    // ---- инструменты
+    fn start_crop(&mut self) { if let Some(p) = &self.photo { let k = FRAME_UM / p.w.max(p.h) as f32; self.crop = Some(Crop::new(&self.recipe, [p.w as f32 * k, p.h as f32 * k])); self.fit = true; self.telling = false; self.picking = false; } }
+    fn end_crop(&mut self, keep: bool) { if let Some(c) = self.crop.take() { if !keep { self.recipe = c.was; } self.fit = true; } }
+    fn use_tool(&mut self, t: Tool, ctx: &egui::Context) {
+        if t == Tool::Crop && self.crop.is_none() { self.start_crop(); return; } self.end_crop(true);
+        match t {
+            Tool::Crop => {} Tool::Leaf => self.leaf(), Tool::Pick => self.picking = !self.picking, Tool::Split => { self.split = if self.split.is_some() { None } else { Some(0.5) }; self.picking = false; }
+            Tool::Fit => self.fit = true, Tool::One => { let long = self.full.as_ref().map_or(1, |f| f.width().max(f.height())); if self.fit { (self.look.x, self.look.y) = (0.5, 0.5); } self.look.um = (FRAME_UM / long as f32).min(self.whole_um()); self.fit = false; }
+            Tool::Story => { self.telling = !self.telling; self.tale_top = true; } Tool::Back => self.visit(self.tale.back()), Tool::Forth => self.visit(self.tale.forth()), Tool::Open => self.ask(ctx), Tool::Save => self.save(ctx), Tool::Done => self.take(ctx),
+        }
+    }
+    /// Пипетка: это место должно быть серым
+    fn pick_grey(&mut self, f: [f32; 2]) {
+        let Some(img) = &self.full else { return }; let (w, h) = img.dimensions(); let n = (w.max(h) / 300).max(2) as i32; let (x, y) = ((f[0] * w as f32) as i32, (f[1] * h as f32) as i32); let mut a = [0f32; 3]; let mut c = 0.;
+        for j in -n..=n { for i in -n..=n { let (x, y) = (x + i, y + j); if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { continue; } let p = img.get_pixel(x as u32, y as u32); for k in 0..3 { let v = p[k] as f32 / 255.; a[k] += if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }; } c += 1.; } }
+        if c > 0. { self.recipe.light.grey(a.map(|v| v / c)); self.picking = false; self.open |= 2; if self.step != Step::Scene { self.step = Step::Scene; self.reveal = true; } }
+    }
+
     /// Как этот шаг выглядит без эффекта
-    fn plain(&self) -> Recipe { let (r, d) = (self.recipe, Recipe::default()); match self.step { Step::Scene => Recipe { ev: 0., cmy: [0.; 3], ..r }, Step::Lens => Recipe { lens: None, ..r }, Step::Grain => Recipe { film: 0, grain: true, grain_size: 1., ..r }, Step::Print => Recipe { paper: 0, tex: d.tex, age: d.age, edge: d.edge, tilt: d.tilt, ..r } } }
+    fn plain(&self) -> Recipe { let (r, d) = (self.recipe, Recipe::default()); match self.step { Step::Scene => Recipe { ev: 0., cmy: [0.; 3], light: Light::default(), ..r }, Step::Lens => Recipe { lens: None, ..r }, Step::Grain => Recipe { film: 0, grain: true, grain_size: 1., ..r }, Step::Print => Recipe { paper: 0, tex: d.tex, age: d.age, edge: d.edge, tilt: d.tilt, ..r } } }
 
     /// Рецепт, в котором на этом шаге выбрано `i`
     fn with(&self, i: usize) -> Recipe {
@@ -132,10 +152,10 @@ impl App {
 
     /// Снимок на каждой плитке: проявляется заново, когда меняется что-то ещё
     fn try_all(&mut self, still: bool) {
-        let Some(tiny) = &self.tiny else { return }; let base = self.with(0); let key = (self.step, Recipe { grain_size: if self.step == Step::Grain { self.sizes.iter().sum() } else { 1. }, grain: false, ..base }, tiny.depth().is_some()); let new = self.tried.is_none_or(|t| t.0 != self.step); if self.tried == Some(key) || (!still && !new) { return; }
+        let Some(tiny) = &self.tiny else { return }; let base = self.with(0); let key = (self.step, Recipe { grain_size: if self.step == Step::Grain { self.sizes.iter().sum() } else { 1. }, grain: false, cut: Cut::default(), ..base }, tiny.depth().is_some()); let new = self.tried.is_none_or(|t| t.0 != self.step); if self.tried == Some(key) || (!still && !new) { return; }
         let n = self.count(); if self.trial.len() < n { let mut r = self.target.renderer.write(); while self.trial.len() < n { let s = self.engine.screen(files::SMALL.0, files::SMALL.1); let id = r.register_native_texture(&self.target.device, s.view(), wgpu::FilterMode::Linear); self.trial.push((s, id)); } }
-        let rs: Vec<Recipe> = (0..n).map(|i| { let mut r = self.with(i); r.focus = [0.5, 0.45, r.focus[2]]; r.edge *= 0.6; r.grain &= self.step == Step::Grain && FILMS[r.film].is_mesh(); r }).collect();
-        for (r, (s, _)) in rs.iter().zip(&mut self.trial) { let scene = self.engine.expose(tiny, r); let print = self.engine.develop(tiny, &scene, r); while self.engine.show(s, tiny, &print, r, if r.grain { Look { x: 0.5, y: 0.5, um: PIECE * FRAME_UM / files::SMALL.0 as f32 } } else { Look { x: 0.5, y: 0.5, um: FRAME_UM / files::SMALL.0 as f32 } }, false, 64) < 1. {} }
+        let rs: Vec<Recipe> = (0..n).map(|i| { let mut r = self.with(i); r.cut = Cut::default(); r.focus = [0.5, 0.45, r.focus[2]]; r.edge *= 0.6; r.grain &= self.step == Step::Grain && FILMS[r.film].is_mesh(); r }).collect();
+        for (r, (s, _)) in rs.iter().zip(&mut self.trial) { let scene = self.engine.expose(tiny, r); let print = self.engine.develop(tiny, &scene, r); while self.engine.show(s, tiny, &print, r, if r.grain { Look { x: 0.5, y: 0.5, um: PIECE * FRAME_UM / files::SMALL.0 as f32 } } else { Look { x: 0.5, y: 0.5, um: FRAME_UM / files::SMALL.0 as f32 } }, 0., 64) < 1. {} }
         self.tried = Some(key);
     }
 
@@ -145,9 +165,11 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         let free = ctx.memory(|m| m.focused()).is_none(); // смотрим, что было зажато в миг нажатия: к концу кадра Ctrl уже могли отпустить
         let key = |k: Key, f: &dyn Fn(egui::Modifiers) -> bool| ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && f(*modifiers)))); let hit = |k: Key| key(k, &|m| !m.any()); let with = |k: Key| key(k, &|m| m.command && !m.shift);
-        if with(Key::O) && self.busy.is_none() { self.ask(ctx); } if with(Key::S) && self.busy.is_none() { self.save(ctx); }
-        if self.reel.is_none() { if with(Key::Z) { self.visit(self.tale.back()); } else if with(Key::Y) || key(Key::Z, &|m| m.command && m.shift) { self.visit(self.tale.forth()); } }
+        if with(Key::O) && self.busy.is_none() { self.use_tool(Tool::Open, ctx); } if with(Key::S) && self.busy.is_none() { self.use_tool(Tool::Save, ctx); }
+        if self.reel.is_none() && self.crop.is_none() { if with(Key::Z) { self.visit(self.tale.back()); } else if with(Key::Y) || key(Key::Z, &|m| m.command && m.shift) { self.visit(self.tale.forth()); } }
         if self.reel.is_some() { self.reel_keys(ctx); return; }
+        if self.crop.is_some() { if hit(Key::Enter) || hit(Key::R) { self.end_crop(true); } else if hit(Key::Escape) { self.end_crop(false); } for (k, s) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(STEPS) { if hit(k) { self.go(s.0, ctx); } } return; }
+        if self.photo.is_some() && !self.alone { for (k, t) in [(Key::R, Tool::Crop), (Key::W, Tool::Pick), (Key::Y, Tool::Split), (Key::Z, if self.fit { Tool::One } else { Tool::Fit })] { if hit(k) { self.use_tool(t, ctx); } } if hit(Key::Escape) { self.picking = false; self.split = None; } }
         if hit(Key::C) && !self.alone { self.leaf(); }
         if hit(Key::H) && self.photo.is_some() { self.telling = !self.telling; self.tale_top = true; }
         for (k, s) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(STEPS) { if hit(k) { self.go(s.0, ctx); } }
@@ -164,6 +186,7 @@ impl App {
     /// Уйти, ничего не выбрав; но пустым окно не остаётся
     fn leave(&mut self, ctx: &egui::Context) { if self.photo.is_none() { self.take(ctx); } else { self.reel = None; self.home(); self.reveal = true; } }
     fn go(&mut self, s: Step, ctx: &egui::Context) {
+        self.end_crop(true); self.picking = false;
         if self.reel.is_some() && self.photo.is_none() { self.take(ctx); } self.step = s; self.telling = false; self.reveal = true;
         if self.reel.is_some() { self.home(); let at = self.chosen(); if let Some(r) = &mut self.reel { r.jump(at); } }
     }
@@ -191,10 +214,10 @@ impl App {
         }
         let Some(i) = (0..n).filter(|i| self.cards[*i].ready < 1.).min_by_key(|i| (self.cards[*i].ready > 0., i.abs_diff(at))) else { return }; ctx.request_repaint();
         if !still && self.cards[at].ready > 0. { return; }
-        let mut r = self.with(i); let (Some(m), c) = (&self.mid, &mut self.cards[i]) else { return }; let mm = FRAME_UM / m.w.max(m.h) as f32;
+        let mut r = self.with(i); let (Some(m), c) = (&self.mid, &mut self.cards[i]) else { return }; let win = r.window(m.w, m.h);
         let dt = ctx.input(|i| i.unstable_dt); self.portion = if dt < 0.020 { (self.portion * 1.4).min(96.) } else if dt > 0.040 { (self.portion * 0.6).max(1.) } else { self.portion };
         if c.print.is_none() { c.print = Some(self.engine.develop(m, &self.engine.expose(m, &r), &r)); }
-        if let Some(print) = &c.print { let um = (m.w as f32 * mm / w as f32).min(m.h as f32 * mm / h as f32); let first = c.ready == 0. && r.grain; if first { r.grain = false; } let done = self.engine.show(&mut c.screen, m, print, &r, Look { x: 0.5, y: 0.5, um }, false, self.portion as u32); c.ready = if first { 0.01 } else { done.max(0.01) }; } if c.ready >= 1. { c.print = None; }
+        if let Some(print) = &c.print { let um = (win.s[0] / w as f32).min(win.s[1] / h as f32); let first = c.ready == 0. && r.grain; if first { r.grain = false; } let done = self.engine.show(&mut c.screen, m, print, &r, Look { x: 0.5, y: 0.5, um }, 0., self.portion as u32); c.ready = if first { 0.01 } else { done.max(0.01) }; } if c.ready >= 1. { c.print = None; }
     }
 
     /// Крупные картинки снимков рядом с серединой
@@ -213,7 +236,7 @@ impl App {
         let room = vec2(all.width() * 0.4, area.height() - 128.); let gap = (all.width() * 0.13).min(190.);
         let Some(r) = &mut self.reel else { return }; let held = resp.dragged(); if held { r.pull(-resp.drag_delta().x / (gap * 1.8), n); } for d in spins { r.roll(d, now, n); } let moves = r.glide(dt, held); let (at, pos) = (r.at, r.pos); if moves { ctx.request_repaint(); }
         let ppp = ctx.pixels_per_point(); let even = |v: Vec2| (v * ppp / 2.).round() * 2. / ppp;
-        let own = self.photo.as_ref().map(|p| even(carousel::fit(vec2(p.w as f32, p.h as f32), room)));
+        let own = self.photo.as_ref().map(|p| even({ let s = self.recipe.window(p.w, p.h).s; carousel::fit(vec2(s[0], s[1]), room) }));
         if self.step == Step::Scene { self.fetch(&ctx); } else if let Some(s) = own { self.deal(&ctx, (s.x * ppp).round() as u32, (s.y * ppp).round() as u32, !moves && !held); }
         let card = |i: usize| -> (Vec2, Option<TextureId>) { if self.step == Step::Scene { let t = self.big.get(&self.shelf[i]).and_then(|t| t.as_ref()); (even(carousel::fit(t.map_or(carousel::BLANK, |t| t.resolution_vec2()), room)), t.map(|t| t.id())) } else { (own.unwrap_or(room), self.cards.get(i).filter(|c| c.ready > 0.).map(|c| c.id)) } };
         let o = ((pos2(all.center().x, area.top() + room.y / 2.).to_vec2() * ppp).round() / ppp).to_pos2(); let Some(reel) = &self.reel else { return };
@@ -233,54 +256,81 @@ impl App {
     fn around(&mut self, ui: &mut egui::Ui, k: &'static Skin, all: Rect) {
         let ctx = ui.ctx().clone(); let (has, free) = (self.photo.is_some(), self.busy.is_none());
         ui.painter().image(self.mark.id(), Rect::from_min_size(all.left_top() + vec2(20., 17.), vec2(34., 34.)), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
-        ui.painter().text(all.left_top() + vec2(62., 34.), Align2::LEFT_CENTER, "Urd 400", k.title(), k.text);
+        let name = ui.painter().text(all.left_top() + vec2(62., 34.), Align2::LEFT_CENTER, "Urd 400", k.title(), k.text); let r = ui.interact(Rect::from_min_max(all.left_top() + vec2(16., 12.), pos2(name.right() + 8., all.top() + 58.)), egui::Id::unique("settings"), Sense::click());
+        if r.hovered() { ui.set_cursor_icon(egui::CursorIcon::PointingHand); parts::cut(ui.painter(), name.left() - 2., name.bottom() + 2., name.width() + 14., 2.4, k.accent); } r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Настройки")); if r.on_hover_text("Настройки").clicked() { self.choosing = true; }
         for (i, (s, icon, name)) in STEPS.into_iter().enumerate() { if parts::step(ui, k, all.left_top() + vec2(24., 84. + i as f32 * 50.), icon, name, self.step == s).clicked() { self.go(s, &ctx); } }
 
         // верхний ряд: прижат вправо, снимок начинается под ним
-        let (x, top) = (all.right() - 24. - SIDE, all.top()); let line = top + 34. - k.body().size * 0.62; let leafing = self.reel.is_some();
-        let words: Vec<(&str, bool)> = if leafing { vec![("Готово", true), ("Открыть", free), ("Настройки", true)] } else { vec![("Листать", has), ("История", has), ("Открыть", free), ("Сохранить", has && free), ("Настройки", true)] };
-        let gap = 26.; let wide: f32 = words.iter().map(|w| ui.painter().layout_no_wrap(w.0.into(), k.body(), k.text).size().x + gap).sum::<f32>() - gap; let mut at = x + SIDE - wide; let mut hit = "";
-        for (w, live) in words { let (r, end) = parts::word(ui, k, pos2(at, line), w, live); if r.clicked() { hit = w; } if w == "История" && self.telling { parts::cut(ui.painter(), at - 2., r.rect.bottom() - 3., end - at + 12., 2.4, k.accent); } at = end + gap; }
-        match hit { "Листать" => self.leaf(), "Готово" => self.take(&ctx), "История" => { self.telling = !self.telling; self.tale_top = true; } "Открыть" => self.ask(&ctx), "Сохранить" => self.save(&ctx), "Настройки" => self.choosing = true, _ => {} }
+        let (x, top) = (all.right() - 24. - SIDE, all.top());
+        let groups: Vec<Vec<(Tool, &str, bool, bool)>> = if self.reel.is_some() { vec![vec![(Tool::Done, "Взять (Enter)", true, false)], vec![(Tool::Open, "Открыть (Ctrl O)", free, false)]] } else { vec![
+            vec![(Tool::Leaf, "Листать (C)", has, false)], vec![(Tool::Crop, "Кадр (R)", has, self.crop.is_some()), (Tool::Pick, "Баланс белого: ткни в серое (W)", has, self.picking)],
+            vec![(Tool::Split, "До и после (Y)", has, self.split.is_some()), (Tool::Fit, "Вписать (Z)", has, false), (Tool::One, "Точка в точку (Z)", has, false)],
+            vec![(Tool::Back, "Назад (Ctrl Z)", has && self.tale.back().is_some(), false), (Tool::Forth, "Вперёд (Ctrl Shift Z)", has && self.tale.forth().is_some(), false), (Tool::Story, "История (H)", has, self.telling)],
+            vec![(Tool::Open, "Открыть (Ctrl O)", free, false), (Tool::Save, "Сохранить (Ctrl S)", has && free, false)]] };
+        let gap = 21.; let wide = groups.iter().map(|g| g.len() as f32 * parts::TOOL + gap).sum::<f32>() - gap; let mut at = x + SIDE - wide + 6.; let mut hit = None;
+        for (i, g) in groups.iter().enumerate() { if i > 0 { ui.painter().vline(at + gap / 2., top + 22.0..=top + 46., egui::Stroke::new(1., k.line)); at += gap; } for (t, name, live, on) in g { if parts::tool(ui, k, pos2(at, top + 12.), *t, name, *live, *on).clicked() { hit = Some(*t); } at += parts::TOOL; } }
+        if let Some(t) = hit { self.use_tool(t, &ctx); }
         if self.reel.is_some() { return; }
         if self.telling && has { self.story(ui, k, Rect::from_min_max(pos2(x, top + 94.), pos2(x + SIDE, all.bottom() - 62.))); self.foot(ui, k, all); return; }
+        let side = Rect::from_min_max(pos2(x, top + 134.), pos2(x + SIDE, all.bottom() - 62.));
+        if self.crop.is_some() { ui.painter().text(pos2(x, top + 106.), Align2::LEFT_CENTER, "Кадр", k.title(), k.text); self.crop_knobs(ui, k, side); return; }
         ui.painter().text(pos2(x, top + 106.), Align2::LEFT_CENTER, STEPS.iter().find(|s| s.0 == self.step).map_or("", |s| s.2), k.title(), k.text);
-        let mut y = top + 136.; let mut tip = "";
-        {
-            let mut knob = |name: &str, v: &mut f32, lo: f32, hi: f32, home: f32, show: &dyn Fn(f32) -> String| { let r = parts::slider(ui, k, pos2(x, y), SIDE, name, v, lo, hi, home, show); y += 66.; r.changed() };
-            let part = history::part; let r = &mut self.recipe;
+        let what = match self.step { Step::Lens => self.recipe.lens.map_or("", |l| LENSES[l].name), Step::Grain if self.recipe.film > 0 => FILMS[self.recipe.film].name, Step::Print if self.recipe.paper > 0 => PAPERS[self.recipe.paper].name, _ => "" }; ui.painter().text(pos2(x + SIDE, top + 106.), Align2::RIGHT_CENTER, what, k.small(), k.mute);
+        if has { self.knobs(ui, k, side); } else if !self.samples.is_empty() && parts::word(ui, k, side.min, "Примеры", true).0.clicked() { self.show_samples(); }
+        self.foot(ui, k, all);
+    }
+
+    /// Ручки шага, разложенные по разделам
+    fn knobs(&mut self, ui: &mut egui::Ui, k: &'static Skin, rect: Rect) {
+        const W: f32 = SIDE - 12.; let (mut r, mut open, d) = (self.recipe, self.open, Recipe::default()); let mut plain = None; let mut home = false; let mut samples = false;
+        let own = self.photo.as_ref().and_then(|p| p.depth()).map(|d| d.scene);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| egui::ScrollArea::vertical().id_salt(("knobs", self.step as u8)).auto_shrink([false; 2]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO; let (part, hundred) = (history::part, |v: f32| history::signed(v, 100., 0));
+            fn knob(ui: &mut egui::Ui, k: &Skin, name: &str, v: &mut f32, (lo, hi, home): (f32, f32, f32), show: impl Fn(f32) -> String) -> bool { let (a, _) = ui.allocate_exact_size(vec2(W, 52.), Sense::hover()); ui.is_rect_visible(a) && parts::slider(ui, k, a.min, W, name, v, lo, hi, home, show).changed() }
+            fn say(ui: &mut egui::Ui, k: &Skin, t: &str) { if t.is_empty() { return; } let g = ui.painter().layout(t.into(), k.small(), k.mute, W); let (a, _) = ui.allocate_exact_size(vec2(W, g.size().y + 12.), Sense::hover()); ui.painter().galley(a.min + vec2(0., 2.), g, k.mute); }
+            let mut part_of = |ui: &mut egui::Ui, i: u32, name: &str, touched: bool| -> (bool, bool) { let (hit, back) = parts::section(ui, k, W, name, open >> i & 1 == 1, touched); if hit { open ^= 1 << i; } (open >> i & 1 == 1, back) }; const EVEN: (f32, f32, f32) = (-1., 1., 0.);
             match self.step {
                 Step::Scene => {
-                    knob("Экспозиция", &mut r.ev, -3., 3., 0., &|v| history::signed(v, 1., 1));
-                    if !PAPERS[r.paper].blind { for (i, n) in ["Голубой", "Пурпурный", "Жёлтый"].into_iter().enumerate() { knob(n, &mut r.cmy[i], -1., 1., 0., &|v| history::signed(v, 100., 0)); } if FILMS[r.film].mono { tip = "На чёрно-белой это светофильтры: голубой темнит красное, жёлтый небо."; } } else { tip = "Старая эмульсия цвета не различает, стёкла ей не нужны."; }
+                    let l = r.light; let (on, back) = part_of(ui, 0, "Свет", r.ev != 0. || [l.contrast, l.high, l.low, l.white, l.black] != [0.; 5]); if back { r.ev = 0.; r.light = Light { contrast: 0., high: 0., low: 0., white: 0., black: 0., ..l }; }
+                    if on { knob(ui, k, "Экспозиция", &mut r.ev, (-3., 3., 0.), |v| history::signed(v, 1., 1)); let l = &mut r.light; for (n, v) in [("Контраст", &mut l.contrast), ("Света", &mut l.high), ("Тени", &mut l.low), ("Белые", &mut l.white), ("Чёрные", &mut l.black)] { knob(ui, k, n, v, EVEN, hundred); } ui.add_space(8.); }
+                    let l = r.light; let (on, back) = part_of(ui, 1, "Цвет", [l.warm, l.tint, l.vivid, l.sat] != [0.; 4]); if back { r.light = Light { warm: 0., tint: 0., vivid: 0., sat: 0., ..l }; }
+                    if on { let l = &mut r.light; for (n, v) in [("Тепло", &mut l.warm), ("Оттенок", &mut l.tint), ("Сочность", &mut l.vivid), ("Насыщенность", &mut l.sat)] { knob(ui, k, n, v, EVEN, hundred); } ui.add_space(8.); }
+                    let (on, back) = part_of(ui, 2, "Цветные стёкла", r.cmy != [0.; 3]); if back { r.cmy = [0.; 3]; }
+                    if on { if PAPERS[r.paper].blind { say(ui, k, "Старая эмульсия цвета не различает, стёкла ей не нужны."); } else { for (i, n) in ["Голубой", "Пурпурный", "Жёлтый"].into_iter().enumerate() { knob(ui, k, n, &mut r.cmy[i], EVEN, hundred); } if FILMS[r.film].mono { say(ui, k, "На чёрно-белой это светофильтры: голубой темнит красное, жёлтый небо."); } } }
                 }
                 Step::Lens => if let Some(l) = r.lens {
-                    knob("Диафрагма", &mut r.open, 0., 1., 0.8, &|v| history::stop(l, v));
-                    let mut turn = (r.mm / 50.).log2(); if knob("Фокусное", &mut turn, 0.8f32.log2(), 1., 0., &|v| format!("{:.0} мм", 50. * v.exp2())) { r.mm = 50. * turn.exp2(); }
-                    let own = self.photo.as_ref().and_then(|p| p.depth()).map_or(1., |d| d.scene); knob("Глубина", &mut r.deep, 0., 1., own, &|v| history::deep(v).into());
-                    tip = if self.photo.as_ref().is_some_and(|p| p.depth().is_none()) { "Считаю глубину…" } else { "Щёлкни по снимку: туда и резкость." };
-                } else { tip = "Выбери стекло внизу, и фон поплывёт сам."; },
-                Step::Grain if FILMS[r.film].is_bare() => tip = "Плёнки и сетки внизу.",
+                    let deep = own.unwrap_or(1.); let (on, back) = part_of(ui, 3, "Оптика", (r.open, r.mm) != (d.open, d.mm) || r.deep != deep); if back { (r.open, r.mm, r.deep) = (d.open, d.mm, deep); }
+                    if on { knob(ui, k, "Диафрагма", &mut r.open, (0., 1., 0.8), |v| history::stop(l, v)); let mut turn = (r.mm / 50.).log2(); if knob(ui, k, "Фокусное", &mut turn, (0.8f32.log2(), 1., 0.), |v| format!("{:.0} мм", 50. * v.exp2())) { r.mm = 50. * turn.exp2(); } knob(ui, k, "Глубина", &mut r.deep, (0., 1., deep), |v| history::deep(v).into()); }
+                    say(ui, k, LENSES[l].note); say(ui, k, if own.is_none() { "Считаю глубину…" } else { "Щёлкни по снимку: туда и резкость." });
+                } else { say(ui, k, "Выбери стекло внизу, и фон поплывёт сам."); },
+                Step::Grain if FILMS[r.film].is_bare() => { say(ui, k, "Цвет свой, зерна нет. Плёнки и сетки внизу."); }
                 Step::Grain => {
-                    let f = &FILMS[r.film]; let v = &mut self.sizes[r.film]; let mut turn = if *v < 0.5 { -1. } else { v.log2() };
-                    if knob(if f.is_mesh() { "Размер узора" } else { "Размер зерна" }, &mut turn, -1., f.most().log2(), f.home().log2(), &|v| if v <= -0.98 { "без него".into() } else { history::size(v.exp2()) }) { *v = if turn <= -0.98 { 0. } else { turn.exp2() }; r.grain = *v >= 0.5; r.grain_size = v.max(0.5); }
-                    if f.is_mesh() { knob("Проступает", &mut r.mesh, 0., 1., 0.6, &part); }
+                    let f = &FILMS[r.film]; let v = &mut self.sizes[r.film]; let (on, back) = part_of(ui, 4, if f.is_mesh() { "Сетка" } else { "Зерно" }, *v != f.home() || (f.is_mesh() && r.mesh != d.mesh)); if back { *v = f.home(); (r.grain, r.grain_size, r.mesh) = (true, *v, d.mesh); }
+                    if on { let mut turn = if *v < 0.5 { -1. } else { v.log2() }; if knob(ui, k, "Размер", &mut turn, (-1., f.most().log2(), f.home().log2()), |v| if v <= -0.98 { "без него".into() } else { history::size(v.exp2()) }) { *v = if turn <= -0.98 { 0. } else { turn.exp2() }; r.grain = *v >= 0.5; r.grain_size = v.max(0.5); } if f.is_mesh() { knob(ui, k, "Проступает", &mut r.mesh, (0., 1., 0.6), part); } }
+                    say(ui, k, f.note);
                 }
                 Step::Print => {
-                    let p = &PAPERS[r.paper]; if p.textured() { knob("Фактура", &mut r.tex, 0., 1., 0.6, &part); } if p.ages() { knob(if p.id == "three" { "Сдвиг пластинок" } else { "Возраст" }, &mut r.age, 0., 1., 0.35, &part); }
-                    if p.edged() { knob("Край", &mut r.edge, 0., 1., 0.6, &part); } if r.paper == MIRROR { knob("Наклон", &mut r.tilt, 0., 1., 0., &part); }
+                    let p = &PAPERS[r.paper]; if p.textured() || p.ages() || p.edged() { let (on, back) = part_of(ui, 5, "Материал", (r.tex, r.age, r.edge, r.tilt) != (d.tex, d.age, d.edge, d.tilt)); if back { (r.tex, r.age, r.edge, r.tilt) = (d.tex, d.age, d.edge, d.tilt); }
+                        if on { if p.textured() { knob(ui, k, "Фактура", &mut r.tex, (0., 1., 0.6), part); } if p.ages() { knob(ui, k, if p.id == "three" { "Сдвиг пластинок" } else { "Возраст" }, &mut r.age, (0., 1., 0.35), part); } if p.edged() { knob(ui, k, "Край", &mut r.edge, (0., 1., 0.6), part); } if r.paper == MIRROR { knob(ui, k, "Наклон", &mut r.tilt, (0., 1., 0.), part); } } }
+                    say(ui, k, p.note);
                 }
             }
-        }
-        if has { let plain = self.plain(); let mut at = x; let mut any = false;
-            if plain != self.recipe && (self.step == Step::Scene || self.chosen() > 0) { any = true; let (r, end) = parts::word(ui, k, pos2(at, y + 2.), "Без эффекта", true); at = end + 24.; if r.clicked() { self.recipe = plain; self.reveal = true; } }
-            if self.recipe != self.tale.nodes[0].recipe { any = true; if parts::word(ui, k, pos2(at, y + 2.), "К оригиналу", true).0.clicked() { self.visit(Some(0)); } }
-            if any { y += 40.; } }
-        if self.step == Step::Scene && !self.samples.is_empty() && !self.samples.contains(&self.path) { if parts::word(ui, k, pos2(x, y + 2.), "Примеры", true).0.clicked() { self.show_samples(); } y += 40.; }
-        if self.step == Step::Lens && let Some(l) = self.recipe.lens { ui.painter().text(pos2(x + SIDE, top + 106.), Align2::RIGHT_CENTER, LENSES[l].name, k.small(), k.mute); }
-        let note = match self.step { Step::Scene => "", Step::Lens => self.recipe.lens.map_or("", |l| LENSES[l].note), Step::Grain => FILMS[self.recipe.film].note, Step::Print => PAPERS[self.recipe.paper].note };
-        for t in [note, tip] { if !t.is_empty() { let g = ui.painter().layout(t.into(), k.small(), k.mute, SIDE); let h = g.size().y; ui.painter().galley(pos2(x, y), g, k.mute); y += h + 10.; } }
-        self.foot(ui, k, all);
+            ui.add_space(6.); let bare = self.plain(); let first = self.tale.nodes[0].recipe; let row = |ui: &mut egui::Ui| ui.allocate_exact_size(vec2(W, 38.), Sense::hover()).0.min + vec2(0., 6.);
+            if self.recipe != first { let at = row(ui); let mut x = at.x; if bare != self.recipe && (self.step == Step::Scene || self.chosen() > 0) { let (w, end) = parts::word(ui, k, at, "Без эффекта", true); x = end + 24.; if w.clicked() { plain = Some(bare); } } if parts::word(ui, k, pos2(x, at.y), "К оригиналу", true).0.clicked() { home = true; } }
+            if self.step == Step::Scene && !self.samples.is_empty() && !self.samples.contains(&self.path) { let at = row(ui); if parts::word(ui, k, at, "Примеры", true).0.clicked() { samples = true; } }
+        }));
+        self.open = open; self.recipe = r; if let Some(p) = plain { self.recipe = p; self.reveal = true; } if home { self.visit(Some(0)); } if samples { self.show_samples(); }
+    }
+
+    fn crop_knobs(&mut self, ui: &mut egui::Ui, k: &'static Skin, r: Rect) {
+        let Some(mut c) = self.crop.take() else { return }; let cut = &mut self.recipe.cut; let mut y = r.top(); let gap = 22.;
+        if parts::slider(ui, k, pos2(r.left(), y), SIDE, "Горизонт", &mut cut.turn, -20., 20., 0., |v| format!("{}°", history::signed(v, 1., 1))).changed() { c.lean(cut); } y += 66.;
+        ui.painter().text(pos2(r.left(), y), Align2::LEFT_TOP, "Пропорции", k.small(), k.mute); y += 30.; let mut x = r.left();
+        for (i, (n, _)) in crop::RATIOS.iter().enumerate() { let w = ui.painter().layout_no_wrap((*n).into(), k.body(), k.text).size(); if x + w.x > r.right() { x = r.left(); y += 36.; } let (h, end) = parts::word(ui, k, pos2(x, y), n, true); if i == c.ratio { parts::cut(ui.painter(), x - 2., y + w.y + 3., w.x + 12., 2.4, k.accent); } if h.clicked() { c.set_ratio(i, cut); } x = end + gap; } y += 52.;
+        let words = |ui: &egui::Ui, y: f32, v: &[&'static str]| { let mut x = r.left(); let mut hit = ""; for n in v { let (h, end) = parts::word(ui, k, pos2(x, y), n, true); if h.clicked() { hit = n; } x = end + gap; } hit };
+        match words(ui, y, &["Повернуть", "Отразить"]) { "Повернуть" => { cut.quarter_on(); c.turned(cut); } "Отразить" => cut.mirror(), _ => {} } y += 38.;
+        match words(ui, y, &["Рамку набок", "Весь снимок"]) { "Рамку набок" => c.swap(cut), "Весь снимок" => { cut.turn = 0.; c.all(cut); } _ => {} } y += 58.;
+        self.crop = Some(c); match words(ui, y, &["Готово", "Отменить"]) { "Готово" => self.end_crop(true), "Отменить" => self.end_crop(false), _ => {} }
     }
 
     /// Что сейчас происходит
@@ -311,7 +361,7 @@ impl App {
         self.visit(to);
     }
 
-    fn whole_um(&self) -> f32 { let (Some(p), Some((s, _))) = (&self.photo, &self.screen) else { return 1. }; let mm = FRAME_UM / p.w.max(p.h) as f32; (p.w as f32 * mm / s.w as f32).max(p.h as f32 * mm / s.h as f32) }
+    fn whole_um(&self) -> f32 { let (Some(p), Some((s, _))) = (&self.photo, &self.screen) else { return 1. }; let w = self.recipe.window(p.w, p.h).s; (w[0] / s.w as f32).max(w[1] / s.h as f32) }
 
     fn tiles(&mut self, ui: &mut egui::Ui, k: &'static Skin, rect: Rect) {
         if self.photo.is_none() { return; } let ctx = ui.ctx().clone(); if self.step != Step::Scene { let still = !ctx.input(|i| i.pointer.any_down()); self.try_all(still); }
@@ -341,7 +391,7 @@ impl App {
             title(ui, "Шкурка"); ui.add_space(8.);
             egui::Grid::new("skins").spacing(vec2(20., 14.)).show(ui, |ui| for (i, s) in SKINS.iter().enumerate() { if parts::sample(ui, now, s, i == self.skin).clicked() { pick = Some(i); } if i % 2 == 1 { ui.end_row(); } });
             ui.add_space(14.); title(ui, "Клавиши"); ui.add_space(6.);
-            egui::Grid::new("keys").spacing(vec2(24., 5.)).show(ui, |ui| for (a, b) in [("Пробел", "держать: исходный снимок"), ("Колесо", "ближе и дальше"), ("Двойной щелчок", "к зёрнам и обратно"), ("Стрелки", "соседняя плитка"), ("C", "карусель: выбирать крупно"), ("H", "история"), ("1, 2, 3, 4", "шаги по порядку"), ("F", "один снимок на весь экран"), ("Ctrl Z, Ctrl Shift Z", "назад и вперёд по истории"), ("Ctrl O, Ctrl S", "открыть, сохранить")] { ui.label(egui::RichText::new(a).color(now.text)); ui.label(egui::RichText::new(b).color(now.mute)); ui.end_row(); });
+            egui::Grid::new("keys").spacing(vec2(24., 5.)).show(ui, |ui| for (a, b) in [("Пробел", "держать: исходный снимок"), ("Колесо", "ближе и дальше"), ("Двойной щелчок", "к зёрнам и обратно"), ("Стрелки", "соседняя плитка"), ("C", "карусель: выбирать крупно"), ("R", "кадр"), ("W", "баланс белого пипеткой"), ("Y", "до и после"), ("Z", "вписать или точка в точку"), ("H", "история"), ("1, 2, 3, 4", "шаги по порядку"), ("F", "один снимок на весь экран"), ("Ctrl Z, Ctrl Shift Z", "назад и вперёд по истории"), ("Ctrl O, Ctrl S", "открыть, сохранить")] { ui.label(egui::RichText::new(a).color(now.text)); ui.label(egui::RichText::new(b).color(now.mute)); ui.end_row(); });
         });
         if m.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) { self.choosing = false; }
         if let Some(i) = pick { self.skin = i; SKINS[i].wear(ctx); skin::remember(i); }
@@ -349,7 +399,7 @@ impl App {
 
     fn picture(&mut self, ui: &mut egui::Ui, k: &'static Skin, rect: Rect) {
         let resp = ui.interact(rect, egui::Id::unique("picture"), Sense::click_and_drag()); let ppp = ui.ctx().pixels_per_point(); let rect = Rect::from_min_size((rect.min.to_vec2() * ppp).round().to_pos2() / ppp, rect.size());
-        let Some(photo) = self.photo.clone() else { ui.painter().text(rect.center(), Align2::CENTER_CENTER, if self.word == OPENING { OPENING } else { "Перетащи сюда снимок\nили нажми «Открыть»" }, egui::FontId::proportional(24.), k.mute); return };
+        let Some(photo) = self.photo.clone() else { ui.painter().text(rect.center(), Align2::CENTER_CENTER, if self.word == OPENING { OPENING } else { "Перетащи сюда снимок\nили нажми Ctrl O" }, egui::FontId::proportional(24.), k.mute); return };
         let (w, h) = (((rect.width() * ppp) as u32).max(8), ((rect.height() * ppp) as u32).max(8));
         if self.screen.as_ref().is_none_or(|(s, _)| (s.w, s.h) != (w, h)) {
             let s = self.engine.screen(w, h); let mut r = self.target.renderer.write();
@@ -357,19 +407,24 @@ impl App {
             self.screen = Some((s, id)); debug_assert_eq!(OUT, wgpu::TextureFormat::Rgba8Unorm);
         }
         // вид
-        let mm = FRAME_UM / photo.w.max(photo.h) as f32; let frame = [photo.w as f32 * mm, photo.h as f32 * mm]; let whole = (frame[0] / w as f32).max(frame[1] / h as f32) ;
+        let cropping = self.crop.is_some(); let shown = if cropping { Recipe { uncut: true, edge: 0., ..self.recipe } } else { self.recipe }; let win = shown.window(photo.w, photo.h); let frame = win.s; let whole = (frame[0] / w as f32).max(frame[1] / h as f32) * if cropping { 1.06 } else { 1. };
+        if cropping { self.fit = true; }
         let (scroll, pinch, hover) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta(), i.pointer.hover_pos()));
-        if resp.hovered() && (scroll != 0. || pinch != 1.) && let Some(p) = hover {
+        if resp.hovered() && !cropping && (scroll != 0. || pinch != 1.) && let Some(p) = hover {
             let old = if self.fit { whole } else { self.look.um }; let new = (old * (-scroll * 0.006).exp() / pinch).clamp(DEEP, whole);
             if self.fit { self.look.x = 0.5; self.look.y = 0.5; }
             let d = (p - rect.center()) * ppp; self.look.x += d.x * (old - new) / frame[0]; self.look.y += d.y * (old - new) / frame[1]; self.look.um = new; self.fit = new >= whole * 0.999;
         }
-        if resp.double_clicked() && let Some(p) = hover { if self.fit { let d = (p - rect.center()) * ppp; self.look = Look { x: 0.5 + d.x * whole / frame[0], y: 0.5 + d.y * whole / frame[1], um: (whole / 16.).max(DEEP) }; self.fit = false; } else { self.fit = true; } }
-        if self.step == Step::Lens && !self.alone && resp.clicked() && !resp.double_clicked() && self.recipe.lens.is_some() && let (Some(p), Some(d)) = (resp.interact_pointer_pos(), photo.depth()) {
-            let (o, um) = ((p - rect.center()) * ppp, if self.fit { whole } else { self.look.um }); let (cx, cy) = if self.fit { (0.5, 0.5) } else { (self.look.x, self.look.y) }; let (x, y) = (cx + o.x * um / frame[0], cy + o.y * um / frame[1]);
-            if (0. ..=1.).contains(&x) && (0. ..=1.).contains(&y) { self.recipe.focus = [x, y, d.at(x, y)]; self.aimed = ui.input(|i| i.time); }
+        if resp.double_clicked() && !cropping && !self.picking && let Some(p) = hover { if self.fit { let d = (p - rect.center()) * ppp; self.look = Look { x: 0.5 + d.x * whole / frame[0], y: 0.5 + d.y * whole / frame[1], um: (whole / 16.).max(DEEP) }; self.fit = false; } else { self.fit = true; } }
+        let place = |p: Pos2, look: Look, fit: bool| { let (o, um, c) = ((p - rect.center()) * ppp, if fit { whole } else { look.um }, if fit { (0.5, 0.5) } else { (look.x, look.y) }); let u = [c.0 + o.x * um / frame[0], c.1 + o.y * um / frame[1]]; u.iter().all(|v| (0. ..=1.).contains(v)).then(|| win.film(u)) };
+        if self.picking { if resp.hovered() { ui.set_cursor_icon(egui::CursorIcon::Crosshair); } if resp.clicked() && let Some(f) = resp.interact_pointer_pos().and_then(|p| place(p, self.look, self.fit)) { self.pick_grey(f); } }
+        else if self.step == Step::Lens && !self.alone && !cropping && resp.clicked() && !resp.double_clicked() && self.recipe.lens.is_some() && let (Some(f), Some(d)) = (resp.interact_pointer_pos().and_then(|p| place(p, self.look, self.fit)), photo.depth()) { self.recipe.focus = [f[0], f[1], d.at(f[0], f[1])]; self.aimed = ui.input(|i| i.time); }
+        // граница «до» и «после»
+        if let Some(t) = self.split && !cropping {
+            let line = rect.left() + rect.width() * t; if resp.drag_started() { self.sliding = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| (p.x - line).abs() < 18.); } if resp.drag_stopped() { self.sliding = false; }
+            if self.sliding || hover.is_some_and(|p| resp.hovered() && (p.x - line).abs() < 18.) { ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal); } if self.sliding && let Some(p) = resp.interact_pointer_pos() { self.split = Some(((p.x - rect.left()) / rect.width()).clamp(0.02, 0.98)); }
         }
-        if resp.dragged() && !self.fit { let d = resp.drag_delta() * ppp; self.look.x -= d.x * self.look.um / frame[0]; self.look.y -= d.y * self.look.um / frame[1]; }
+        if resp.dragged() && !self.fit && !self.sliding && !cropping { let d = resp.drag_delta() * ppp; self.look.x -= d.x * self.look.um / frame[0]; self.look.y -= d.y * self.look.um / frame[1]; }
         if self.fit { self.look = Look { x: 0.5, y: 0.5, um: whole }; } else { self.look.um = self.look.um.min(whole); self.look.x = self.look.x.clamp(0., 1.); self.look.y = self.look.y.clamp(0., 1.); }
         // проявка
         let glass = (self.recipe.glass(), photo.depth().is_some()); if self.lit != Some(glass) { self.scene = Some(self.engine.expose(&photo, &self.recipe)); self.lit = Some(glass); self.printed = None; }
@@ -377,9 +432,15 @@ impl App {
         let (space, dt) = ui.input(|i| (i.key_down(egui::Key::Space), i.unstable_dt));
         if self.ready < 1. { self.portion = if dt < 0.020 { (self.portion * 1.4).min(96.) } else if dt > 0.040 { (self.portion * 0.6).max(1.) } else { self.portion }; }
         let (Some(print), Some((s, id))) = (&self.print, &mut self.screen) else { return };
-        if self.busy.is_none() { s.bench = k.field.to_normalized_gamma_f32(); self.ready = self.engine.show(s, &photo, print, &self.recipe, self.look, space, self.portion as u32); if self.ready < 1. { ui.ctx().request_repaint(); } }
+        if self.busy.is_none() { s.bench = k.field.to_normalized_gamma_f32(); self.ready = self.engine.show(s, &photo, print, &shown, self.look, if space { 1. } else if cropping { 0. } else { self.split.unwrap_or(0.) }, self.portion as u32); if self.ready < 1. { ui.ctx().request_repaint(); } }
         ui.painter().image(*id, rect, egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), Color32::WHITE);
-        let past = (ui.input(|i| i.time) - self.aimed) as f32; if past < 1.4 && self.step == Step::Lens { let f = self.recipe.focus; let at = rect.center() + vec2((f[0] - self.look.x) * frame[0], (f[1] - self.look.y) * frame[1]) / self.look.um / ppp; parts::aim(ui.painter(), at, ((1.4 - past) / 0.5).min(1.)); ui.ctx().request_repaint(); }
+        if let Some(mut c) = self.crop.take() {
+            let (_, mid) = self.recipe.cut.whole(c.film); let um = whole * ppp; let n = self.recipe.window(photo.w, photo.h).s; let film = c.film; let mark = |cut: &Cut| { let (_, m) = cut.whole(film); let s = cut.window(film).s; Rect::from_center_size(rect.center() + vec2(m[0], m[1]) / um, vec2(s[0], s[1]) / um) };
+            let r = Rect::from_center_size(rect.center() + vec2(mid[0], mid[1]) / um, vec2(n[0], n[1]) / um); c.drag(&resp, ui, &mut self.recipe.cut, r, um); crop::draw(&ui.painter().with_clip_rect(rect), k, rect, mark(&self.recipe.cut)); self.crop = Some(c); return;
+        }
+        if let Some(t) = self.split { let x = rect.left() + rect.width() * t; let p = ui.painter(); let used = Rect::from_center_size(rect.center(), vec2(frame[0], frame[1]) / self.look.um / ppp).intersect(rect); p.vline(x, used.y_range(), egui::Stroke::new(3., Color32::from_black_alpha(110))); p.vline(x, used.y_range(), egui::Stroke::new(1.5, Color32::WHITE));
+            for (dx, a, t) in [(-12., Align2::RIGHT_TOP, "До"), (12., Align2::LEFT_TOP, "После")] { let at = pos2(x + dx, used.top() + 10.); p.text(at + vec2(1., 1.), a, t, k.body(), Color32::from_black_alpha(200)); p.text(at, a, t, k.body(), Color32::WHITE); } }
+        let past = (ui.input(|i| i.time) - self.aimed) as f32; if past < 1.4 && self.step == Step::Lens { let f = win.sheet([self.recipe.focus[0], self.recipe.focus[1]]); let at = rect.center() + vec2((f[0] - self.look.x) * frame[0], (f[1] - self.look.y) * frame[1]) / self.look.um / ppp; parts::aim(ui.painter(), at, ((1.4 - past) / 0.5).min(1.)); ui.ctx().request_repaint(); }
     }
 }
 

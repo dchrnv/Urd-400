@@ -8,6 +8,9 @@ fn pcg(a: vec3u) -> vec3u {
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= v >> vec3u(16u);
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; return v;
 }
+// кадр: p8 как лист повёрнут относительно плёнки, p9 размер листа и середина вида на нём
+fn lay(d: vec2f) -> vec2f { return vec2f(dot(U.p[8].xy, d), dot(U.p[8].zw, d)); }
+fn off(at: vec2f, sh: vec2f) -> bool { return any(at < vec2f(0.)) || any(at > U.p[1].xy) || any(sh < vec2f(0.)) || any(sh > U.p[9].xy); }
 fn rnd(c: vec2i, k: i32) -> vec3f { return vec3f(pcg(vec3u(u32(c.x + 100000), u32(c.y + 100000), u32(k)))) * (1. / 4294967296.); }
 
 fn silver(q: vec2f, ch: i32) -> f32 {
@@ -81,24 +84,24 @@ fn turn2(p: vec2f, a: f32) -> vec2f { return vec2f(cos(a) * p.x - sin(a) * p.y, 
 
 @fragment fn grain(v: V) -> @location(0) vec4f {
   let res = U.p[0].xy; let um = U.p[0].z; let was = select(textureLoad(acc, vec2i(v.pos.xy), 0), vec4f(0.), U.p[3].w < .5);   // первая проба начинает с чистого листа
-  let px = v.pos.xy - res * .5; let at = U.p[1].zw + px * um;
-  if (any(at < vec2f(0.)) || any(at > U.p[1].xy)) { return vec4f(0.); }
+  let px = v.pos.xy - res * .5; let at = U.p[1].zw + lay(px * um); let sh = U.p[9].zw + px * um;
+  if (off(at, sh)) { return vec4f(0.); }
   let n = i32(U.p[3].z); let first = i32(U.p[3].w); var a = vec3f(0.);
   for (var i = 0; i < n; i++) {
-    let j = fract(vec2f(.5) + f32(first + i) * vec2f(.754877666, .569840291)) - .5; let q = U.p[2].xy + (px + j) * um;
-    if (U.p[2].w > 9.) { a += mesh(clamp(at + j * um, vec2f(0.), U.p[1].xy), i32(U.p[2].w)); }
+    let j = fract(vec2f(.5) + f32(first + i) * vec2f(.754877666, .569840291)) - .5; let q = U.p[2].xy + lay((px + j) * um);
+    if (U.p[2].w > 9.) { a += mesh(clamp(at + lay(j * um), vec2f(0.), U.p[1].xy), i32(U.p[2].w)); }
     else if (U.p[4].x > .5) { a += vec3f(silver(q, 0), silver(q, 1), silver(q, 2)); } else { a += vec3f(silver(q, 1)); }
   }
   let all = was.a + f32(n);
   return vec4f(was.rgb + (a - was.rgb * f32(n)) / all, all);
 }
 
-// вид: t0 отпечаток без зерна, t1 исходный снимок, acc накопленное зерно. p4.y: сколько проб нужно, p4.z: 0 плёнка, 1 исходный, p4.w: насколько проступает узор
+// вид: t0 отпечаток без зерна, t1 исходный снимок, acc накопленное зерно. p4.y: сколько проб нужно, p4.z: доля экрана с исходным снимком, p4.w: насколько проступает узор
 @fragment fn view(v: V) -> @location(0) vec4f {
-  let uv = (U.p[1].zw + (v.pos.xy - U.p[0].xy * .5) * U.p[0].z) / U.p[1].xy;
-  if (any(uv < vec2f(0.)) || any(uv > vec2f(1.))) { return vec4f(U.p[5].xyz, 1.); }
-  if (U.p[4].z > .5) { return vec4f(clamp(cubic(t1, uv), vec3f(0.), vec3f(1.)), 1.); }
+  let d = (v.pos.xy - U.p[0].xy * .5) * U.p[0].z; let at = U.p[1].zw + lay(d); let sh = U.p[9].zw + d; let uv = at / U.p[1].xy;
+  if (off(at, sh)) { return vec4f(U.p[5].xyz, 1.); }
+  if (v.pos.x < U.p[4].z * U.p[0].x) { return vec4f(clamp(cubic(t1, uv), vec3f(0.), vec3f(1.)), 1.); }
   let g = textureLoad(acc, vec2i(v.pos.xy), 0); let need = U.p[4].y; let w = min(1., 1.12 * g.a / (g.a + need * .12 + 1e-6));
   let c = mix(cubic(t0, uv), g.rgb, select(w, 0., need < .5) * U.p[4].w); if (U.p[6].x < .5) { return vec4f(to_srgb(c), 1.); }
-  let long = max(U.p[1].x, U.p[1].y); let m = material(c, uv * U.p[1].xy / long, U.p[1].xy / long); return vec4f(clamp(m, vec3f(0.), vec3f(1.)), 1.);
+  let long = max(U.p[9].x, U.p[9].y); let m = material(c, sh / long, U.p[9].xy / long); return vec4f(clamp(m, vec3f(0.), vec3f(1.)), 1.);
 }
