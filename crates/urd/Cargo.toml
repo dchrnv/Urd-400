@@ -1,0 +1,14 @@
+[package]
+name = "urd"
+description = "Urd 400, плёночный фоторедактор"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+urd-core = { path = "../urd-core" }
+eframe.workspace = true
+image.workspace = true
+rfd.workspace = true
+pollster.workspace = true

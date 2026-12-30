@@ -1,0 +1,12 @@
+[package]
+name = "urd-core"
+description = "Движок Urd 400: проявка плёнки и снимок из зёрен"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wgpu = "30"
+bytemuck.workspace = true
+image.workspace = true

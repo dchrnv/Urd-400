@@ -1,0 +1,190 @@
+//! Движок Urd 400. Снимок проявляется на видеокарте: свет, плёнка, отпечаток, зёрна.
+//! Окна здесь нет: одним и тем же движком пользуются программа, командная строка и будущая сборка для Android.
+
+mod film;
+pub use film::{Crystal, FILMS, Film};
+pub use wgpu;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use wgpu::TextureFormat as F;
+
+/// Длинная сторона узкого кадра, мкм
+pub const FRAME_UM: f32 = 36_000.;
+const WORK: F = F::Rgba16Float;
+const ACC: F = F::Rgba32Float;
+pub const OUT: F = F::Rgba8Unorm;
+/// Сколько проб на пиксель самое большее: дальше разницы не видно
+const MOST: u32 = 1024;
+
+type Data = [[f32; 4]; 20];
+
+struct Tex { view: wgpu::TextureView, raw: wgpu::Texture, w: u32, h: u32 }
+
+struct Pipes { linear: wgpu::RenderPipeline, copy: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, high: wgpu::RenderPipeline, film: wgpu::RenderPipeline, grain: wgpu::RenderPipeline, view: wgpu::RenderPipeline }
+
+pub struct Engine { device: wgpu::Device, queue: wgpu::Queue, layout: wgpu::BindGroupLayout, sampler: wgpu::Sampler, pipes: Pipes, blank: Tex }
+
+/// Загруженный снимок
+pub struct Photo { srgb: Tex, linear: Tex, pub w: u32, pub h: u32 }
+
+/// Рецепт: всё, что пользователь выбрал
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Recipe { pub film: usize, pub ev: f32, pub grain: bool, pub grain_size: f32 }
+impl Default for Recipe { fn default() -> Self { Recipe { film: 1, ev: 0., grain: true, grain_size: 1. } } }
+
+/// Отпечаток без зерна: по нему раскладываются кристаллы
+pub struct Print { tone: Tex, id: u64 }
+
+/// Откуда смотрим: центр в долях кадра и сколько микрон плёнки в одном пикселе
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look { pub x: f32, pub y: f32, pub um: f32 }
+
+/// Картинка на экране. Зерно накапливается от кадра к кадру: снимок допроявляется на глазах
+pub struct Screen { acc: [Tex; 2], out: Tex, cur: usize, count: u32, key: Option<(u64, Look, Recipe, u32, [u32; 4])>, pub w: u32, pub h: u32,
+    /// цвет поля вокруг снимка
+    pub bench: [f32; 4] }
+impl Screen { pub fn view(&self) -> &wgpu::TextureView { &self.out.view } }
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+impl Engine {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let tex = |i, filterable| wgpu::BindGroupLayoutEntry { binding: i, visibility: wgpu::ShaderStages::FRAGMENT, count: None, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false } };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("urd"), entries: &[
+            wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, count: None, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None } },
+            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, count: None, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering) },
+            tex(2, true), tex(3, true), tex(4, true), tex(5, true), tex(6, false),
+        ] });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("urd"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let common = include_str!("shaders/common.wgsl");
+        let module = |name, text: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(format!("{common}\n{text}").into()) });
+        let (prep, film, grain) = (module("prep", include_str!("shaders/prep.wgsl")), module("film", include_str!("shaders/film.wgsl")), module("grain", include_str!("shaders/grain.wgsl")));
+        let pipe = |m: &wgpu::ShaderModule, entry: &str, format| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry), layout: Some(&pl),
+            vertex: wgpu::VertexState { module: m, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(), depth_stencil: None, multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: m, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+            multiview_mask: None, cache: None,
+        });
+        let pipes = Pipes { linear: pipe(&prep, "linear", WORK), copy: pipe(&prep, "copy", WORK), blur: pipe(&prep, "blur", WORK), high: pipe(&prep, "high", WORK), film: pipe(&film, "film", WORK), grain: pipe(&grain, "grain", ACC), view: pipe(&grain, "view", OUT) };
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let blank = make(&device, 1, 1, WORK);
+        Engine { device, queue, layout, sampler, pipes, blank }
+    }
+
+    /// Движок без окна: для командной строки и проверок
+    pub async fn headless() -> Result<Self, String> {
+        let inst = wgpu::Instance::default();
+        let ad = inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() }).await.map_err(|e| format!("видеокарта не найдена: {e}"))?;
+        let (device, queue) = ad.request_device(&wgpu::DeviceDescriptor { required_limits: ad.limits(), ..Default::default() }).await.map_err(|e| format!("видеокарта не отвечает: {e}"))?;
+        Ok(Self::new(device, queue))
+    }
+
+    fn target(&self, w: u32, h: u32, f: F) -> Tex { make(&self.device, w.max(1), h.max(1), f) }
+
+    fn draw(&self, pipe: &wgpu::RenderPipeline, to: &Tex, data: &Data, tex: &[&Tex], acc: Option<&Tex>, clear: bool) {
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: size_of::<Data>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(data));
+        let t = |i: usize| wgpu::BindingResource::TextureView(&tex.get(i).unwrap_or(&&self.blank).view);
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: t(0) }, wgpu::BindGroupEntry { binding: 3, resource: t(1) }, wgpu::BindGroupEntry { binding: 4, resource: t(2) }, wgpu::BindGroupEntry { binding: 5, resource: t(3) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&acc.unwrap_or(&self.blank).view) },
+        ] });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &to.view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })], ..Default::default() });
+            pass.set_pipeline(pipe); pass.set_bind_group(0, &bind, &[]); pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
+    fn blur(&self, src: &Tex, sigma: f32) -> Tex {
+        let mut s = sigma; let mut held: Option<Tex> = None;
+        while s > 5. && held.as_ref().unwrap_or(src).w.min(held.as_ref().unwrap_or(src).h) > 24 {
+            let from = held.as_ref().unwrap_or(src); let d = self.target((from.w / 2).max(8), (from.h / 2).max(8), WORK);
+            self.draw(&self.pipes.copy, &d, &[[0.; 4]; 20], &[from], None, true); held = Some(d); s /= 2.;
+        }
+        let from = held.as_ref().unwrap_or(src); let s = s.max(0.35); let (a, b) = (self.target(from.w, from.h, WORK), self.target(from.w, from.h, WORK));
+        let mut p: Data = [[0.; 4]; 20];
+        p[0] = [1. / from.w as f32, 0., s, 0.]; self.draw(&self.pipes.blur, &a, &p, &[from], None, true);
+        p[0] = [0., 1. / from.h as f32, s, 0.]; self.draw(&self.pipes.blur, &b, &p, &[&a], None, true);
+        b
+    }
+
+    pub fn load(&self, img: &image::RgbaImage) -> Photo {
+        let most = self.device.limits().max_texture_dimension_2d.min(8192); let (w, h) = img.dimensions();
+        let small; let img = if w.max(h) > most { let k = most as f32 / w.max(h) as f32; small = image::imageops::resize(img, (w as f32 * k) as u32, (h as f32 * k) as u32, image::imageops::FilterType::Lanczos3); &small } else { img };
+        let (w, h) = img.dimensions(); let srgb = self.target(w, h, F::Rgba8Unorm);
+        self.queue.write_texture(srgb.raw.as_image_copy(), img, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+        let linear = self.target(w, h, WORK); self.draw(&self.pipes.linear, &linear, &[[0.; 4]; 20], &[&srgb], None, true);
+        Photo { srgb, linear, w, h }
+    }
+
+    /// Проявить и напечатать, пока без зерна
+    pub fn develop(&self, photo: &Photo, r: &Recipe) -> Print {
+        let f = &FILMS[r.film]; let long = photo.w.max(photo.h) as f32; let um = FRAME_UM / long;
+        let soft; let cur = if f.mtf / um > 0.38 { soft = self.blur(&photo.linear, f.mtf / um); &soft } else { &photo.linear };
+        let hi = self.target((photo.w / 2).max(8), (photo.h / 2).max(8), WORK); let mut p: Data = [[0.; 4]; 20]; p[0] = [0.86, 5., 0., 0.];
+        self.draw(&self.pipes.high, &hi, &p, &[cur], None, true);
+        let (h1, h2, ed) = (self.blur(&hi, long * 0.0055 / 2.), self.blur(&hi, long * 0.016 / 2.), self.blur(cur, (long * 0.0016).max(0.8)));
+        let tone = self.target(photo.w, photo.h, WORK); self.draw(&self.pipes.film, &tone, &f.params(r.ev), &[cur, &h1, &h2, &ed], None, true);
+        Print { tone, id: NEXT.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    pub fn screen(&self, w: u32, h: u32) -> Screen { Screen { acc: [self.target(w, h, ACC), self.target(w, h, ACC)], out: self.target(w, h, OUT), cur: 0, count: 0, key: None, w, h, bench: [0.082, 0.082, 0.082, 1.] } }
+
+    fn frame(photo: &Photo) -> [f32; 2] { let k = FRAME_UM / photo.w.max(photo.h) as f32; [photo.w as f32 * k, photo.h as f32 * k] }
+    fn need(um: f32, r: f32) -> u32 { (5. * (um / r).powi(2)).clamp(24., MOST as f32) as u32 }
+
+    /// Одна порция работы. Возвращает долю готовности: 1.0 значит, что снимок проявился
+    pub fn show(&self, s: &mut Screen, photo: &Photo, print: &Print, r: &Recipe, look: Look, original: bool, portion: u32) -> f32 {
+        let f = &FILMS[r.film]; let rad = f.crystal_radius() * r.grain_size; let need = if r.grain && !original { Self::need(look.um, rad) } else { 0 };
+        let key = Some((print.id, look, *r, original as u32, s.bench.map(f32::to_bits))); let fresh = s.key != key; if fresh { s.key = key; s.count = 0; }
+        if !fresh && s.count >= need { return 1.; }
+        let fr = Self::frame(photo); let cs = 4. * rad; let (cx, cy) = (look.x * fr[0], look.y * fr[1]); let (ix, iy) = ((cx / cs).floor(), (cy / cs).floor());
+        let mut p: Data = [[0.; 4]; 20]; p[0] = [s.w as f32, s.h as f32, look.um, rad]; p[1] = [fr[0], fr[1], cx, cy];
+        p[2] = [cx - ix * cs, cy - iy * cs, cs, match f.crystal { Crystal::Cubic => 0., Crystal::Tablet => 1., Crystal::DyeCloud => 2. }];
+        p[4] = [if f.mono { 0. } else { 1. }, need as f32, original as u32 as f32, 0.]; p[5] = s.bench;
+        if s.count < need {
+            let n = portion.clamp(1, need - s.count); p[3] = [ix, iy, n as f32, s.count as f32];
+            self.draw(&self.pipes.grain, &s.acc[1 - s.cur], &p, &[&print.tone], Some(&s.acc[s.cur]), true); s.cur = 1 - s.cur; s.count += n;
+        }
+        self.draw(&self.pipes.view, &s.out, &p, &[&print.tone, &photo.srgb], Some(&s.acc[s.cur]), true);
+        if need == 0 { 1. } else { s.count as f32 / need as f32 }
+    }
+
+    /// Готовый снимок в полном размере, плитками. `progress` получает долю готового и может остановить работу, вернув false
+    pub fn render(&self, photo: &Photo, r: &Recipe, mut progress: impl FnMut(f32) -> bool) -> Option<image::RgbaImage> {
+        const T: u32 = 512; let print = self.develop(photo, r); let (w, h) = (photo.w, photo.h); let mut out = image::RgbaImage::new(w, h);
+        let um = FRAME_UM / w.max(h) as f32; let (nx, ny) = (w.div_ceil(T), h.div_ceil(T)); let mut s = self.screen(T, T);
+        for ty in 0..ny { for tx in 0..nx {
+            let (x0, y0) = (tx * T, ty * T); let look = Look { x: (x0 + T / 2) as f32 / w as f32, y: (y0 + T / 2) as f32 / h as f32, um };
+            while self.show(&mut s, photo, &print, r, look, false, 48) < 1. { let _ = self.device.poll(wgpu::PollType::wait_indefinitely()); }
+            let tile = self.read(&s.out); let (tw, th) = (T.min(w - x0), T.min(h - y0));
+            image::imageops::replace(&mut out, &*image::imageops::crop_imm(&tile, 0, 0, tw, th), x0 as i64, y0 as i64);
+            if !progress((ty * nx + tx + 1) as f32 / (nx * ny) as f32) { return None; }
+        } }
+        Some(out)
+    }
+
+    /// Что сейчас на экране
+    pub fn grab(&self, s: &Screen) -> image::RgbaImage { self.read(&s.out) }
+
+    fn read(&self, t: &Tex) -> image::RgbaImage {
+        let row = (t.w * 4).next_multiple_of(256); let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * t.h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut e = self.device.create_command_encoder(&Default::default());
+        e.copy_texture_to_buffer(t.raw.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, wgpu::Extent3d { width: t.w, height: t.h, depth_or_array_layers: 1 });
+        self.queue.submit([e.finish()]); buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("чтение с видеокарты")); let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = buf.slice(..).get_mapped_range().expect("память видеокарты"); let mut v = Vec::with_capacity((t.w * t.h * 4) as usize);
+        for y in 0..t.h { let a = (y * row) as usize; v.extend_from_slice(&data[a..a + (t.w * 4) as usize]); }
+        image::RgbaImage::from_raw(t.w, t.h, v).expect("размер")
+    }
+}
+
+fn make(d: &wgpu::Device, w: u32, h: u32, format: F) -> Tex {
+    let raw = d.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+    Tex { view: raw.create_view(&Default::default()), raw, w, h }
+}
