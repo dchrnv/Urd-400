@@ -73,11 +73,11 @@ pub fn tool(ui: &Ui, s: &Skin, at: Pos2, what: Tool, name: &str, live: bool, on:
     focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::Button, live, on, name)); resp.on_hover_text(name)
 }
 
-/// Заголовок раздела: щёлкнул, раскрылся. Возвращает щелчок по нему и щелчок по сбросу
+/// Заголовок раздела: щёлкнул, раскрылся. Черта только у открытого, чтобы её не путать с ползунками. Возвращает щелчок по нему и щелчок по сбросу
 pub fn section(ui: &mut Ui, s: &Skin, wide: f32, name: &str, open: bool, touched: bool, off: Option<bool>) -> (bool, bool, bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(wide, 42.), Sense::hover()); let p = ui.painter(); p.hline(r.x_range(), r.top(), Stroke::new(1., s.line)); let y = r.center().y + 1.; let head = Rect::from_min_max(r.min, pos2(r.right() - 64., r.bottom())); let resp = ui.interact(head, Id::unique(("section", name)), Sense::click()); hand(ui, &resp);
+    let (r, _) = ui.allocate_exact_size(vec2(wide, 42.), Sense::hover()); let p = ui.painter(); let y = r.center().y + 1.; let head = Rect::from_min_max(r.min, pos2(r.right() - 64., r.bottom())); let resp = ui.interact(head, Id::unique(("section", name)), Sense::click()); hand(ui, &resp);
     let ink = if off == Some(true) && touched { s.mute } else if resp.hovered() || open { s.text } else { s.soft }; let o = pos2(r.left() + 6., y); let v = if open { [vec2(-5., -2.5), vec2(0., 2.5), vec2(5., -2.5)] } else { [vec2(-2.5, -5.), vec2(2.5, 0.), vec2(-2.5, 5.)] }; p.add(Shape::line(v.iter().map(|d| o + *d).collect(), Stroke::new(1.5, ink)));
-    p.text(pos2(r.left() + 22., y), Align2::LEFT_CENTER, name, s.body(), ink); focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::Button, true, open, name)); let mut back = false;
+    let t = p.text(pos2(r.left() + 22., y), Align2::LEFT_CENTER, name, s.body(), ink); if open { cut(p, t.right() + 10., y + 1., r.right() - t.right() - 10. - if touched { 60. } else { 0. }, 2., s.accent); } focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::Button, true, open, name)); let mut back = false;
     if touched {
         let b = Rect::from_center_size(pos2(r.right() - 13., y), vec2(28., 28.)); let resp = ui.interact(b, Id::unique(("reset", name)), Sense::click()); hand(ui, &resp); let c = if resp.hovered() { s.text } else { s.accent }; let k = Stroke::new(1.5, c); let o = b.center();
         p.add(Shape::line((0..=16).map(|i| { let a = (-140. + 290. * i as f32 / 16.0f32).to_radians(); o + vec2(a.cos(), a.sin()) * 6.5 }).collect(), k)); p.add(Shape::line(vec![o + vec2(-7.5, -8.), o + vec2(-5.4, -4.2), o + vec2(-1.4, -5.)], k)); back = resp.on_hover_text("Сбросить раздел").clicked();
@@ -95,7 +95,7 @@ pub fn slider(ui: &Ui, s: &Skin, at: Pos2, wide: f32, name: &str, id: &str, valu
     let p = ui.painter(); let x = egui::remap_clamp(*value, lo..=hi, x0..=x1); let h = egui::remap_clamp(home, lo..=hi, x0..=x1);
     p.text(rect.left_top(), Align2::LEFT_TOP, name, s.body(), s.soft); p.text(rect.right_top(), Align2::RIGHT_TOP, show(*value), s.body(), s.text);
     if paint.len() > 1 { let mut m = egui::Mesh::default(); for (i, c) in paint.iter().enumerate() { let x = egui::lerp(x0..=x1, i as f32 / (paint.len() - 1) as f32); m.colored_vertex(pos2(x, y - 1.5), *c); m.colored_vertex(pos2(x, y + 1.5), *c); if i > 0 { let k = i as u32 * 2; m.add_triangle(k - 2, k - 1, k); m.add_triangle(k - 1, k, k + 1); } } p.add(Shape::mesh(m)); }
-    else { for (a, b) in [(x0, x - 6.), (x + 6., x1)] { if b > a { p.hline(a..=b, y, Stroke::new(1., s.mute)); } } }
+    else { for (a, b) in [(x0, x - 6.), (x + 6., x1)] { if b > a { p.hline(a..=b, y, Stroke::new(1., s.line)); } } }
     if (x - h).abs() > 12. && paint.is_empty() { cut(p, h, y, x - h - 6. * (x - h).signum(), 2.6, s.accent); }
     p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(4., if resp.hovered() || resp.dragged() { 21. } else { 18. })), 0., s.text);
     focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, name)); resp

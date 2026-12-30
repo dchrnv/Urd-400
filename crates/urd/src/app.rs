@@ -347,13 +347,11 @@ impl App {
         for (i, g) in groups.iter().enumerate() { if i > 0 { ui.painter().vline(at + gap / 2., top + 22.0..=top + 46., egui::Stroke::new(1., k.line)); at += gap; } for (t, name, live, on) in g { if parts::tool(ui, k, pos2(at, top + 12.), *t, name, *live, *on).clicked() { hit = Some(*t); } at += parts::TOOL; } }
         if let Some(t) = hit { self.use_tool(t, &ctx); }
         if self.reel.is_some() { return; }
-        if self.lib.on { let a = self.lib.side(ui, k, Rect::from_min_max(pos2(x, top + 94.), pos2(x + SIDE, all.bottom() - 62.)), &self.path, !free); if let Some(a) = a { self.act(a, &ctx); } self.foot(ui, k, all); return; }
-        if self.telling && has { self.story(ui, k, Rect::from_min_max(pos2(x, top + 94.), pos2(x + SIDE, all.bottom() - 62.))); self.foot(ui, k, all); return; }
-        let side = Rect::from_min_max(pos2(x, top + 134.), pos2(x + SIDE, all.bottom() - 62.));
-        if self.crop.is_some() { ui.painter().text(pos2(x, top + 106.), Align2::LEFT_CENTER, "Кадр", k.title(), k.text); self.crop_knobs(ui, k, side); return; }
-        ui.painter().text(pos2(x, top + 106.), Align2::LEFT_CENTER, STEPS.iter().find(|s| s.0 == self.step).map_or("", |s| s.2), k.title(), k.text);
-        let what = match self.step { Step::Lens => self.recipe.lens.map_or("", |l| LENSES[l].name), Step::Grain if self.recipe.film > 0 => FILMS[self.recipe.film].name, Step::Print if self.recipe.paper > 0 => PAPERS[self.recipe.paper].name, _ => "" }; ui.painter().text(pos2(x + SIDE, top + 106.), Align2::RIGHT_CENTER, what, k.small(), k.mute);
-        let mut side = side; if has && self.step == Step::Scene && side.height() > 400. { side.min.y += self.lights(ui, k, side.min); }
+        if self.lib.on { let a = self.lib.side(ui, k, Rect::from_min_max(pos2(x, top + 66.), pos2(x + SIDE, all.bottom() - 62.)), &self.path, !free); if let Some(a) = a { self.act(a, &ctx); } self.foot(ui, k, all); return; }
+        if self.telling && has { self.story(ui, k, Rect::from_min_max(pos2(x, top + 66.), pos2(x + SIDE, all.bottom() - 62.))); self.foot(ui, k, all); return; }
+        let mut side = Rect::from_min_max(pos2(x, top + 64.), pos2(x + SIDE, all.bottom() - 62.));
+        if self.crop.is_some() { ui.painter().text(pos2(x, top + 78.), Align2::LEFT_CENTER, "Кадр", k.title(), k.text); side.min.y += 40.; self.crop_knobs(ui, k, side); return; }
+        if has && self.step == Step::Scene && side.height() > 400. { side.min.y += self.lights(ui, k, side.min); }
         if has { self.knobs(ui, k, side); } else if !self.samples.is_empty() && parts::word(ui, k, side.min, "Примеры", true).0.clicked() { self.show_samples(); }
         self.foot(ui, k, all);
     }
@@ -557,7 +555,7 @@ fn dials(ui: &mut egui::Ui, k: &Skin, f: &mut Fx, a: usize, b: usize, side: &mut
     if a == fx::HUES { if let Some(i) = words(ui, &["Тон", "Насыщенность", "Яркость"], *side) { *side = i; } }
     let mut group = ""; for i in a..b {
         let d = &fx::DIALS[i]; if i == fx::SEED { if let Some(0) = words(ui, &["Другой узор"], 9) { f.0[i] = (f.0[i] + 1.) % 1000.; } continue; }
-        if a == fx::HUES { if i % 3 != *side { continue; } } else if d.group != group { group = d.group; if !group.is_empty() { let (r, _) = ui.allocate_exact_size(vec2(W, 30.), Sense::hover()); let t = ui.painter().text(pos2(r.left(), r.center().y + 2.), Align2::LEFT_CENTER, group, k.small(), k.mute); ui.painter().hline(t.right() + 10.0..=r.right(), r.center().y + 3., egui::Stroke::new(1., k.line)); } }
+        if a == fx::HUES { if i % 3 != *side { continue; } } else if d.group != group { group = d.group; if !group.is_empty() { let (r, _) = ui.allocate_exact_size(vec2(W, 30.), Sense::hover()); ui.painter().text(pos2(r.left(), r.center().y + 2.), Align2::LEFT_CENTER, group, k.small(), k.mute); } }
         if d.show == fx::Show::Choice { let names: &[&'static str] = if i == fx::LEAK_FORM { &fx::FORMS } else { &fx::BLENDS }; if let Some(v) = words(ui, names, f.0[i] as usize) { f.0[i] = v as f32; } continue; }
         let mut paint = vec![]; if a == fx::HUES { let n = i / 3; let c = HUES[n]; let grey = Color32::from_gray(120); paint = match i % 3 { 0 => vec![HUES[(n + 7) % 8], c, HUES[(n + 1) % 8]], 1 => vec![grey, blend(grey, c, 0.55), c], _ => vec![blend(c, Color32::BLACK, 0.75), c, blend(c, Color32::WHITE, 0.75)] }; } else if d.id.ends_with("-hue") { paint = (0..=24).map(|n| { let h = n as f32 / 24. * 360.; let at = [0., 30., 60., 120., 180., 225., 270., 315., 360.]; let j = (0..8).find(|j| h <= at[j + 1]).unwrap_or(7); blend(HUES[j], HUES[(j + 1) % 8], (h - at[j]) / (at[j + 1] - at[j])) }).collect(); }
         let (r, _) = ui.allocate_exact_size(vec2(W, 52.), Sense::hover()); if ui.is_rect_visible(r) { let name = if a == fx::HUES { d.group } else { d.name }; parts::slider(ui, k, r.min, W, name, d.id, &mut f.0[i], d.lo, d.hi, d.home, &paint, |v| history::value(d, i, v)); }
