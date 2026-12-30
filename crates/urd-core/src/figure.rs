@@ -21,22 +21,47 @@ fn input(img: &RgbaImage, w: usize, h: usize) -> T {
 /// Что указала сеть: силуэт и насколько разошлись её ответы
 pub struct Rough { a: T, doubt: T }
 
+/// Сплошные пятна карты
+fn blobs(a: &[f32], w: usize, h: usize) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; w * h]; let mut all = vec![];
+    for s in 0..w * h { if seen[s] || a[s] < 0.2 { continue; } let (mut one, mut k) = (vec![s], 0); seen[s] = true;
+        while k < one.len() { let p = one[k]; k += 1; let (x, y) = (p % w, p / w); for (ok, q) in [(x > 0, p.wrapping_sub(1)), (x + 1 < w, p + 1), (y > 0, p.wrapping_sub(w)), (y + 1 < h, p + w)] { if ok && !seen[q] && a[q] >= 0.2 { seen[q] = true; one.push(q); } } }
+        all.push(one); }
+    all
+}
+
+/// Сторож сомневается: пусть подойдёт ближе. Пятно вырезается с запасом, тёмное высветляется, и он смотрит ещё раз
+fn closer(img: &RgbaImage, m: &T, one: &[usize]) -> T {
+    let (mut x0, mut y0, mut x1, mut y1) = (m.w, m.h, 0, 0); for p in one { let (x, y) = (p % m.w, p / m.w); x0 = x0.min(x); x1 = x1.max(x + 1); y0 = y0.min(y); y1 = y1.max(y + 1); }
+    let (px, py) = ((x1 - x0) / 3, (y1 - y0) / 5); let (x0, y0, x1, y1) = (x0.saturating_sub(px), y0.saturating_sub(py), (x1 + px).min(m.w), (y1 + py).min(m.h)); let k = (img.width() as f32 / m.w as f32, img.height() as f32 / m.h as f32);
+    let piece = image::imageops::crop_imm(img, (x0 as f32 * k.0) as u32, (y0 as f32 * k.1) as u32, (((x1 - x0) as f32 * k.0) as u32).max(8), (((y1 - y0) as f32 * k.1) as u32).max(8)).to_image();
+    let mut x = input(&piece, 256, 144); let mid = x.d.iter().sum::<f32>() / x.d.len() as f32; let g = (0.45f32.ln() / mid.clamp(0.02, 0.98).ln()).clamp(0.4, 1.); x.d.iter_mut().for_each(|v| *v = v.powf(g));
+    let see = resize(&PERSON.run(x), y1 - y0, x1 - x0); let mut all = vec![0.; m.w * m.h]; for y in y0..y1 { all[y * m.w + x0..][..x1 - x0].copy_from_slice(&see.d[(y - y0) * see.w..][..x1 - x0]); }
+    resize(&T { c: 1, h: m.h, w: m.w, d: all }, 144, 256)
+}
+
 /// Сеть смотрит несколько раз: мельче, крупнее и в зеркале. Судья всем взглядам сторож: он груб, но фигуру не теряет. Кто с ним расходится, не голосует.
 /// Верим среднему по порядку ответу, а где ответы разошлись, там решают соседние точки
 pub fn people(img: &RgbaImage) -> Option<Rough> {
-    let near = PERSON.run(input(img, 256, 144)); if near.d.iter().filter(|v| **v > 0.5).count() * 200 < near.d.len() { return None; }
+    let mut near = PERSON.run(input(img, 256, 144)); if near.d.iter().filter(|v| **v > 0.3).count() * 500 < near.d.len() { return None; }
     let (iw, ih) = (img.width() as f32, img.height() as f32); let size = |short: f32| { let k = (short / iw.min(ih)).min(short * 2. / iw.max(ih)); let side = |v: f32| ((v * k / 32.).round() as usize).max(4) * 32; (side(iw), side(ih)) };
     let turn = |t: &mut T| for row in t.d.chunks_mut(t.w) { row.reverse(); };
-    let same = |t: &T| { let small = resize(t, 144, 256); let (mut both, mut any) = (0., 1e-6); for (a, b) in small.d.iter().zip(&near.d) { both += a.min(*b); any += a.max(*b); } both / any };
+    let same = |t: &T, near: &T| { let small = resize(t, 144, 256); let (mut both, mut any) = (0., 1e-6); for (a, b) in small.d.iter().zip(&near.d) { both += a.min(*b); any += a.max(*b); } both / any };
     let mut looks: Vec<(f32, T)> = vec![];
     for (short, mirror) in [(512., false), (512., true), (384., false), (768., false)] {
-        let (w, h) = size(short); let mut x = input(img, w, h); if mirror { turn(&mut x); } let mut m = MATTE.run(x); if mirror { turn(&mut m); } let s = same(&m); if looks.is_empty() && s <= AGREE * 0.6 { return None; } looks.push((s, m)); }
+        let (w, h) = size(short); let mut x = input(img, w, h); if mirror { turn(&mut x); } let mut m = MATTE.run(x); if mirror { turn(&mut m); } 
+        // каждую крупную фигуру, которую сторож не заметил, он рассматривает вблизи
+        if looks.is_empty() { let see = resize(&near, m.h, m.w).d; for b in blobs(&m.d, m.w, m.h) { if b.len() * 100 < m.d.len() || b.iter().map(|i| see[*i]).sum::<f32>() > 0.6 * b.len() as f32 { continue; } let more = closer(img, &m, &b);
+            let seen = resize(&more, m.h, m.w).d; let both = b.iter().map(|i| seen[*i]).sum::<f32>(); if both > 0.6 * b.len() as f32 && both > 0.5 * seen.iter().sum::<f32>() { near.d.iter_mut().zip(&more.d).for_each(|(n, m)| *n = n.max(*m)); } } }
+        let s = same(&m, &near); if looks.is_empty() && s <= AGREE { return None; } looks.push((s, m)); }
     let best = looks.iter().map(|l| l.0).fold(0., f32::max); if best <= AGREE { return None; } let (w, h) = size(768.); let looks: Vec<T> = looks.into_iter().filter(|l| l.0 > best - 0.05).map(|l| resize(&l.1, h, w)).collect();
     // где точно фигура и где её точно нет: ответ сторожа с запасом
     let near = resize(&near, h, w).d; let r = w.max(h) / 28; let mark = |t: &dyn Fn(f32) -> bool| mean(&near.iter().map(|v| if t(*v) { 1. } else { 0. }).collect::<Vec<_>>(), w, h, r); let (inside, outside) = (mark(&|v| v > 0.8), mark(&|v| v < 0.2));
     let n = looks.len(); let (mut a, mut doubt) = (vec![0.; w * h], vec![0.; w * h]); let mut v = vec![0f32; n];
     for i in 0..w * h { for (v, l) in v.iter_mut().zip(&looks) { *v = l.d[i]; } v.sort_by(f32::total_cmp); let (m, d) = ((v[(n - 1) / 2] + v[n / 2]) / 2., v[n - 1] - v[0]);
-        (a[i], doubt[i]) = if inside[i] > 0.999 { (1., 0.) } else if outside[i] > 0.999 && (d > 0.3 || m < 0.9) { (0., 0.) } else { let sure = ((near[i] - 0.5).abs() * 2.5 - 0.25).clamp(0., 1.); let t = ((d - 0.1) / 0.2).clamp(0., 1.) * sure; (m + (near[i] - m) * t, d) }; }
+        (a[i], doubt[i]) = if inside[i] > 0.999 && (d > 0.3 || m > 0.1) { (1., 0.) } else if outside[i] > 0.999 && (d > 0.3 || m < 0.9) { (0., 0.) } else { let sure = ((near[i] - 0.5).abs() * 2.5 - 0.25).clamp(0., 1.); let t = ((d - 0.1) / 0.2).clamp(0., 1.) * sure; (m + (near[i] - m) * t, d) }; }
+    // отдельный клочок, за который сторож не ручается, не фигура
+    for b in blobs(&a, w, h) { if b.iter().map(|i| near[*i]).sum::<f32>() < 0.4 * b.len() as f32 { for i in b { a[i] = 0.; doubt[i] = 0.; } } }
     // тонкий хвост вне фигуры ровно на стыке тёмного и светлого фона: это кромка между ними, а не волос
     let grey: Vec<f32> = input(img, w, h).d.chunks(w * h).fold(vec![0.; w * h], |mut s, c| { s.iter_mut().zip(c).for_each(|(s, c)| *s += c / 3.); s }); let long = w.max(h); let r = long / 40; let out: Vec<f32> = near.iter().zip(&a).map(|(n, a)| if *n < 0.3 && *a < 0.9 { 1. } else { 0. }).collect();
     let part = |k: &dyn Fn(f32) -> f32| mean(&out.iter().zip(&grey).map(|(o, g)| o * k(*g)).collect::<Vec<_>>(), w, h, r); let (n, one, two) = (part(&|_| 1.), part(&|g| g), part(&|g| g * g)); let solid = mean(&a, w, h, long / 90); let calm = mean(&near, w, h, long / 200);

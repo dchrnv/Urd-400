@@ -39,12 +39,15 @@ fn lean(z: &[f32], g: &[Vec<f32>; 3], w: usize, h: usize, r: usize, eps: f32) ->
     ([m(&a[0]), m(&a[1]), m(&a[2])], m(&b))
 }
 
+/// Насколько высветлить тёмный снимок, чтобы сеть разглядела тени
+fn lift(rgb: &[f32]) -> f32 { let mid = rgb.iter().sum::<f32>() / rgb.len() as f32; (0.42f32.ln() / mid.clamp(0.02, 0.98).ln()).clamp(0.45, 1.) }
+
 /// Глубина фона, как если бы людей не было: человек убирается, место за ним зарастает, и сеть смотрит ещё раз.
 /// Ответы двух взглядов приводятся друг к другу по тем местам, где человека и так не было
-fn behind(rgb: &[Vec<f32>; 3], m: &[f32], raw: &[f32], (lo, k): (f32, f32), w: usize, h: usize) -> Vec<f32> {
+fn behind(rgb: &[Vec<f32>; 3], m: &[f32], raw: &[f32], (lo, k): (f32, f32), lift: f32, w: usize, h: usize) -> Vec<f32> {
     let long = w.max(h); let near = mean(m, w, h, (long / 200).max(1)); let mut have: Vec<f32> = near.iter().map(|n| if *n < 0.01 { 1. } else { 0. }).collect(); let mut fill = rgb.clone(); let mut r = 2;
     while r < long && have.contains(&0.) { let q = mean(&have, w, h, r); for c in &mut fill { let s = mean(&c.iter().zip(&have).map(|(c, q)| c * q).collect::<Vec<_>>(), w, h, r); for i in 0..w * h { if have[i] == 0. && q[i] > 0.05 { c[i] = s[i] / q[i]; } } } for i in 0..w * h { if q[i] > 0.05 { have[i] = 1.; } } r *= 2; }
-    let to = |v: &[f32]| { let soft = mean(v, w, h, (long / SIDE / 2).max(1)); stretch(&T { c: 1, h, w, d: soft }, SIDE, SIDE).d }; let new = DEPTH.run(T { c: 3, h: SIDE, w: SIDE, d: fill.iter().flat_map(|c| to(c)).collect() }).d;
+    let to = |v: &[f32]| { let soft = mean(v, w, h, (long / SIDE / 2).max(1)); stretch(&T { c: 1, h, w, d: soft }, SIDE, SIDE).d }; let new = DEPTH.run(T { c: 3, h: SIDE, w: SIDE, d: fill.iter().flat_map(|c| to(c)).map(|v| v.max(0.).powf(lift)).collect() }).d;
     let far = mean(&to(m), SIDE, SIDE, SIDE / 14); let (mut n, mut x, mut y, mut xx, mut xy) = (0f64, 0f64, 0f64, 0f64, 0f64); for i in 0..SIDE * SIDE { if far[i] < 0.002 { let (a, b) = (new[i] as f64, raw[i] as f64); n += 1.; x += a; y += b; xx += a * a; xy += a * b; } }
     let slope = if n > 500. { ((n * xy - x * y) / (n * xx - x * x).max(1e-9)).clamp(0.3, 3.) } else { 1. }; let shift = if n > 0. { (y - slope * x) / n } else { 0. };
     let z: Vec<f32> = new.iter().map(|v| ((*v * slope as f32 + shift as f32 - lo) * k).clamp(0., 1.)).collect(); guide(&stretch(&T { c: 1, h: SIDE, w: SIDE, d: z }, h, w).d, &fill, w, h, (long / 60).max(2), 6e-3)
@@ -60,7 +63,7 @@ fn scene(z: &[f32], w: usize, h: usize) -> f32 {
 pub fn look(img: &RgbaImage) -> Depth {
     let tiny = image::imageops::resize(&image::imageops::thumbnail(img, (img.width()).min(1024), (img.height()).min(1024)), SIDE as u32, SIDE as u32, image::imageops::FilterType::Triangle);
     let mut rgb = vec![0f32; 3 * SIDE * SIDE]; for (i, p) in tiny.pixels().enumerate() { for c in 0..3 { rgb[c * SIDE * SIDE + i] = p[c] as f32 / 255.; } }
-    let raw = DEPTH.run(T { c: 3, h: SIDE, w: SIDE, d: rgb }).d; let mut z = raw.clone(); let mut s = z.clone(); s.sort_by(f32::total_cmp); let (lo, hi) = (s[s.len() / 200], s[s.len() - 1 - s.len() / 200]); let k = 1. / (hi - lo).max(1e-6); z.iter_mut().for_each(|v| *v = ((*v - lo) * k).clamp(0., 1.));
+    let lift = lift(&rgb); let raw = DEPTH.run(T { c: 3, h: SIDE, w: SIDE, d: rgb.iter().map(|v| v.powf(lift)).collect() }).d; let mut z = raw.clone(); let mut s = z.clone(); s.sort_by(f32::total_cmp); let (lo, hi) = (s[s.len() / 200], s[s.len() - 1 - s.len() / 200]); let k = 1. / (hi - lo).max(1e-6); z.iter_mut().for_each(|v| *v = ((*v - lo) * k).clamp(0., 1.));
     let scale = (1024. / img.width().max(img.height()) as f32).min(1.); let (w, h) = (((img.width() as f32 * scale) as usize).max(8), ((img.height() as f32 * scale) as usize).max(8));
     let small = image::imageops::thumbnail(img, w as u32, h as u32); let rgb = [0, 1, 2].map(|c| small.pixels().map(|p| p[c] as f32 / 255.).collect::<Vec<f32>>());
     // сеть отвечает в квадрате, снимок редко квадратный
@@ -70,10 +73,14 @@ pub fn look(img: &RgbaImage) -> Depth {
     // у края человека глубина не плавная: точка либо на нём, либо за ним
     if let Some(m) = &man {
         let long = w.max(h); let share = |q: &[f32], r: usize| { let zq: Vec<f32> = q.iter().zip(&z).map(|(q, z)| q * z).collect(); (mean(&zq, w, h, r), mean(q, w, h, r)) };
-        let on = share(&m.iter().map(|m| m.powi(4)).collect::<Vec<_>>(), (long / 40).max(2)); let back = behind(&rgb, m, &raw, (lo, k), w, h);
-        for i in 0..w * h { let own = if m[i] > 0.98 || on.1[i] <= 0.02 { z[i] } else { on.0[i] / on.1[i] }; z[i] = back[i] * (1. - m[i]) + own * m[i]; }
+        let on = share(&m.iter().map(|m| m.powi(4)).collect::<Vec<_>>(), (long / 40).max(2)); let back = behind(&rgb, m, &raw, (lo, k), lift, w, h);
+        // когда человек занимает треть кадра и больше, фон целиком из второй карты; иначе первой карте верим только в том, что на одном расстоянии с фигурой (ноги, камень под ними), и не вплотную к ней: там карта испорчена самой фигурой
+        let close = ((m.iter().sum::<f32>() / m.len() as f32 - 0.27) / 0.1).clamp(0., 1.);
+        let halo = mean(m, w, h, (long / 18).max(2)); let mut body: Vec<f32> = z.iter().zip(m).filter(|(_, m)| **m > 0.9).step_by(7).map(|(z, _)| *z).collect(); body.sort_by(f32::total_cmp); let body = body.get(body.len() / 2).copied().unwrap_or(1.);
+        for i in 0..w * h { let alike = ((0.38 - (z[i] - body).abs()) / 0.18).clamp(0., 1.); let t = (halo[i] / 0.3).clamp(0., 1.).max(1. - alike).max(close); let back = back[i] * t + z[i] * (1. - t); let own = if m[i] > 0.98 || on.1[i] <= 0.02 { z[i] } else { on.0[i] / on.1[i] }; z[i] = back * (1. - m[i]) + own * m[i]; }
     }
-    let scene = scene(&z, w, h); Depth { w, h, z, rgb, man, fine, scene }
+    // заметная фигура среди пейзажа: важны оба, поэтому не меньше середины
+    let big = man.as_ref().map_or(0., |m| ((m.iter().sum::<f32>() / m.len() as f32 - 0.03) / 0.05).clamp(0., 1.)); let scene = scene(&z, w, h).max(0.4 * big); Depth { w, h, z, rgb, man, fine, scene }
 }
 
 impl Depth {

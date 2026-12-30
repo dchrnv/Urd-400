@@ -189,7 +189,7 @@ impl Engine {
                 let mut held = photo.relief.lock().unwrap_or_else(|e| e.into_inner());
                 match &*held { Some((k, t)) if *k == key => t.clone(), _ => { let t = Arc::new(self.relief(photo, d, zf, key.1)); *held = Some((key, t.clone())); t } }
             }; let depth = &*depth; let k = r.mm / 50.; let grown = (1. / k).max(1.); let most = long * 0.062 * l.blur * (l.f / l.stop(r.open)).powf(0.8) * (0.07 + 0.93 * r.deep); let mut p: Data = [[0.; 4]; 20];
-            p[0] = [zf, most, k, grown]; p[1] = [r.focus[0], r.focus[1], w as f32, h as f32]; p[2] = [l.cat * (0.25 + 0.75 * r.open), l.rim, l.blades, l.bend]; p[3] = [200., r.open, 0., 0.];
+            p[0] = [zf, most, k, grown]; p[1] = [r.focus[0], r.focus[1], w as f32, h as f32]; p[2] = [l.cat * (0.25 + 0.75 * r.open), l.rim, l.blades, l.bend]; let calm = 0.03 + 0.22 * (1. - r.deep); p[3] = [200., r.open, 0., calm];
             // фон без предмета: и цвет, и глубина
             let fill = |mode: f32| { let mut q = p; q[4][0] = mode; let base = self.target(w, h, WORK); self.draw(&self.pipes.split, &base, &q, &[&photo.linear, depth], None, true); let mut up = self.halves(&base, 14); up.insert(0, base); let mut full = up.pop().expect("хотя бы один слой");
                 while let Some(fine) = up.pop() { let t = self.target(fine.w, fine.h, WORK); self.draw(&self.pipes.grow, &t, &q, &[&fine, &full], None, true); full = t; } full };
@@ -201,7 +201,7 @@ impl Engine {
             let level = |r: f32| (r / 22.).log2().ceil().clamp(1., 5.) as u32; let n = level(most * zf.max(1. - zf)); let small = self.halves(&bg, n); let small = small.last().unwrap_or(&bg);
             let far = self.target(small.w, small.h, WORK); self.draw(&self.pipes.far, &far, &p, &[small, veil.as_ref().unwrap_or(depth)], None, true);
             let joined = self.target(w, h, WORK); self.draw(&self.pipes.join, &joined, &p, &[&own, depth, &bg, &far], None, true);
-            let close = (1. - zf - 0.03).max(0.) * most; shot = Some(if close > 2. && zf < 0.92 {
+            let close = (1. - zf - calm).max(0.) * most; shot = Some(if close > 2. && zf < 0.92 {
                 let front = self.target(w, h, WORK); self.draw(&self.pipes.pack, &front, &p, &[&photo.linear, depth], None, true); let small = self.halves(&front, level(close)); let small = small.last().unwrap_or(&front);
                 p[3][2] = close; let near = self.target(small.w, small.h, WORK); self.draw(&self.pipes.near, &near, &p, &[small], None, true); let t = self.target(w, h, WORK); self.draw(&self.pipes.over, &t, &p, &[&joined, &near], None, true); t
             } else { joined });
