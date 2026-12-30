@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 116" width="120" height="116" role="img" aria-label="Urd 400">
+  <defs>
+    <clipPath id="c"><circle cx="60" cy="38" r="34"/></clipPath>
+    <clipPath id="m"><circle cx="39" cy="74" r="34"/></clipPath>
+    <clipPath id="cm" clip-path="url(#c)"><circle cx="39" cy="74" r="34"/></clipPath>
+  </defs>
+  <circle cx="60" cy="38" r="34" fill="#5aa6bd"/>
+  <circle cx="39" cy="74" r="34" fill="#bf5f88"/>
+  <circle cx="81" cy="74" r="34" fill="#d8b24a"/>
+  <circle cx="39" cy="74" r="34" fill="#4d5792" clip-path="url(#c)"/>
+  <circle cx="81" cy="74" r="34" fill="#5f8c57" clip-path="url(#c)"/>
+  <circle cx="81" cy="74" r="34" fill="#b54f3a" clip-path="url(#m)"/>
+  <circle cx="81" cy="74" r="34" fill="#26211f" clip-path="url(#cm)"/>
+</svg>
