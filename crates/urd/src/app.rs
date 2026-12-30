@@ -44,7 +44,7 @@ struct App {
     /// карусель: карточки плёнок и стёкол, крупные картинки соседних снимков, папка примеров
     reel: Option<Reel>, mid: Option<Photo>, cards: Vec<Card>, dealt: Option<(Step, u32, u32, bool)>, big: HashMap<PathBuf, Option<egui::TextureHandle>>, loading: Vec<PathBuf>, samples: Vec<PathBuf>,
     /// у каждого снимка свой рецепт, пока открыта программа; `knew`: у открытого он уже был
-    kept: HashMap<PathBuf, (History, bool)>, knew: bool, tale: History, tale_top: bool,
+    kept: HashMap<PathBuf, (History, bool)>, knew: bool, tale: History, tale_top: bool, telling: bool,
 }
 
 pub fn run(first: Option<PathBuf>) -> eframe::Result {
@@ -55,7 +55,7 @@ pub fn run(first: Option<PathBuf>) -> eframe::Result {
         let (back, ctx) = (tx.clone(), cc.egui_ctx.clone());
         std::thread::spawn(move || { for p in queue { let s = files::open(&p).ok().map(|i| files::small(&i)); if back.send(News::Small(p, s)).is_err() { break; } ctx.request_repaint(); } });
         let mark = image::load_from_memory(include_bytes!("mark.png"))?.into_rgba8(); let mark = cc.egui_ctx.load_texture("mark", egui::ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR });
-        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: std::array::from_fn(|i| FILMS[i].home()), aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept: HashMap::new(), knew: false, tale: History::new(Recipe::default()), tale_top: true };
+        let mut app = App { mark, engine: Arc::new(Engine::new(target.device.clone(), target.queue.clone())), target, photo: None, full: None, path: PathBuf::new(), scene: None, print: None, lit: None, printed: None, recipe: Recipe::default(), sizes: std::array::from_fn(|i| FILMS[i].home()), aimed: -9., look: Look { x: 0.5, y: 0.5, um: 1. }, fit: true, screen: None, portion: 4., ready: 1., tx, rx, busy: None, word: String::new(), skin: worn, choosing: false, step: Step::Grain, alone: false, shelf: vec![], small: HashMap::new(), asked, reveal: false, tiny: None, trial: vec![], tried: None, reel: None, mid: None, cards: vec![], dealt: None, big: HashMap::new(), loading: vec![], samples: files::samples(), kept: HashMap::new(), knew: false, tale: History::new(Recipe::default()), tale_top: true, telling: false };
         if let Some(p) = first { app.open(p, &cc.egui_ctx); } else { app.step = Step::Scene; app.show_samples(); }
         Ok(Box::new(app))
     }))
@@ -149,7 +149,8 @@ impl App {
         if self.reel.is_none() { if with(Key::Z) { self.visit(self.tale.back()); } else if with(Key::Y) || key(Key::Z, &|m| m.command && m.shift) { self.visit(self.tale.forth()); } }
         if self.reel.is_some() { self.reel_keys(ctx); return; }
         if hit(Key::C) && !self.alone { self.leaf(); }
-        for (k, s) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(STEPS) { if hit(k) { self.step = s.0; self.reveal = true; } }
+        if hit(Key::H) && self.photo.is_some() { self.telling = !self.telling; self.tale_top = true; }
+        for (k, s) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(STEPS) { if hit(k) { self.go(s.0, ctx); } }
         if hit(Key::F) || (self.alone && hit(Key::Escape)) { self.alone = !self.alone; ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.alone)); }
         if free { let d = hit(Key::ArrowRight) as i32 - hit(Key::ArrowLeft) as i32; if d != 0 { self.turn(d, ctx); } }
     }
@@ -163,7 +164,7 @@ impl App {
     /// Уйти, ничего не выбрав; но пустым окно не остаётся
     fn leave(&mut self, ctx: &egui::Context) { if self.photo.is_none() { self.take(ctx); } else { self.reel = None; self.home(); self.reveal = true; } }
     fn go(&mut self, s: Step, ctx: &egui::Context) {
-        if self.reel.is_some() && self.photo.is_none() { self.take(ctx); } self.step = s; self.reveal = true;
+        if self.reel.is_some() && self.photo.is_none() { self.take(ctx); } self.step = s; self.telling = false; self.reveal = true;
         if self.reel.is_some() { self.home(); let at = self.chosen(); if let Some(r) = &mut self.reel { r.jump(at); } }
     }
     fn reel_keys(&mut self, ctx: &egui::Context) {
@@ -235,12 +236,14 @@ impl App {
         ui.painter().text(all.left_top() + vec2(62., 34.), Align2::LEFT_CENTER, "Urd 400", k.title(), k.text);
         for (i, (s, icon, name)) in STEPS.into_iter().enumerate() { if parts::step(ui, k, all.left_top() + vec2(24., 84. + i as f32 * 50.), icon, name, self.step == s).clicked() { self.go(s, &ctx); } }
 
-        let (x, top) = (all.right() - 24. - SIDE, all.top()); let line = top + 34. - k.body().size * 0.62;
-        let gap = if k.fine { 18. } else { 11. }; let (r, end) = parts::word(ui, k, pos2(x, line), "Открыть", free); if r.clicked() { self.ask(&ctx); }
-        if self.reel.is_some() { if parts::word(ui, k, pos2(end + gap, line), "Готово", true).0.clicked() { self.take(&ctx); } }
-        else { let (r, end) = parts::word(ui, k, pos2(end + gap, line), "Сохранить", has && free); if r.clicked() { self.save(&ctx); } if parts::word(ui, k, pos2(end + gap, line), "Листать", has).0.clicked() { self.leaf(); } }
-        if parts::swatch(ui, k, pos2(x + SIDE, top + 25.)).clicked() { self.choosing = true; }
+        // верхний ряд: прижат вправо, снимок начинается под ним
+        let (x, top) = (all.right() - 24. - SIDE, all.top()); let line = top + 34. - k.body().size * 0.62; let leafing = self.reel.is_some();
+        let words: Vec<(&str, bool)> = if leafing { vec![("Готово", true), ("Открыть", free), ("Настройки", true)] } else { vec![("Листать", has), ("История", has), ("Открыть", free), ("Сохранить", has && free), ("Настройки", true)] };
+        let gap = 26.; let wide: f32 = words.iter().map(|w| ui.painter().layout_no_wrap(w.0.into(), k.body(), k.text).size().x + gap).sum::<f32>() - gap; let mut at = x + SIDE - wide; let mut hit = "";
+        for (w, live) in words { let (r, end) = parts::word(ui, k, pos2(at, line), w, live); if r.clicked() { hit = w; } if w == "История" && self.telling { parts::cut(ui.painter(), at - 2., r.rect.bottom() - 3., end - at + 12., 2.4, k.accent); } at = end + gap; }
+        match hit { "Листать" => self.leaf(), "Готово" => self.take(&ctx), "История" => { self.telling = !self.telling; self.tale_top = true; } "Открыть" => self.ask(&ctx), "Сохранить" => self.save(&ctx), "Настройки" => self.choosing = true, _ => {} }
         if self.reel.is_some() { return; }
+        if self.telling && has { self.story(ui, k, Rect::from_min_max(pos2(x, top + 94.), pos2(x + SIDE, all.bottom() - 62.))); self.foot(ui, k, all); return; }
         ui.painter().text(pos2(x, top + 106.), Align2::LEFT_CENTER, STEPS.iter().find(|s| s.0 == self.step).map_or("", |s| s.2), k.title(), k.text);
         let mut y = top + 136.; let mut tip = "";
         {
@@ -277,9 +280,12 @@ impl App {
         if self.step == Step::Lens && let Some(l) = self.recipe.lens { ui.painter().text(pos2(x + SIDE, top + 106.), Align2::RIGHT_CENTER, LENSES[l].name, k.small(), k.mute); }
         let note = match self.step { Step::Scene => "", Step::Lens => self.recipe.lens.map_or("", |l| LENSES[l].note), Step::Grain => FILMS[self.recipe.film].note, Step::Print => PAPERS[self.recipe.paper].note };
         for t in [note, tip] { if !t.is_empty() { let g = ui.painter().layout(t.into(), k.small(), k.mute, SIDE); let h = g.size().y; ui.painter().galley(pos2(x, y), g, k.mute); y += h + 10.; } }
-        if has { self.story(ui, k, Rect::from_min_max(pos2(x, (y + 22.).max(all.bottom() - 330.)), pos2(x + SIDE, all.bottom() - 62.))); }
-        // что сейчас происходит
-        let foot = pos2(x, all.bottom() - 26.); let p = ui.painter();
+        self.foot(ui, k, all);
+    }
+
+    /// Что сейчас происходит
+    fn foot(&self, ui: &egui::Ui, k: &'static Skin, all: Rect) {
+        let (x, has) = (all.right() - 24. - SIDE, self.photo.is_some()); let foot = pos2(x, all.bottom() - 26.); let p = ui.painter();
         if let Some(b) = self.busy { p.text(foot, Align2::LEFT_BOTTOM, format!("Проявляю {:.0} %", b * 100.), k.body(), k.text); p.hline(x..=x + SIDE, foot.y + 8., egui::Stroke::new(1., k.line)); parts::cut(p, x, foot.y + 8., SIDE * b, 2.4, k.accent); }
         else if !self.word.is_empty() { let g = p.layout(self.word.clone(), k.body(), k.text, SIDE); p.galley(pos2(x, foot.y - g.size().y), g, k.text); }
         else if has && !self.fit { p.text(foot, Align2::LEFT_BOTTOM, format!("Ближе в {:.0} раз", (self.whole_um() / self.look.um).max(1.)), k.body(), k.mute); }
@@ -287,10 +293,10 @@ impl App {
 
     /// Дерево изменений
     fn story(&mut self, ui: &mut egui::Ui, k: &'static Skin, r: Rect) {
-        if r.height() < 24. { return; } let mut to = None; let p = ui.painter(); p.text(r.left_top(), Align2::LEFT_TOP, "История", k.body(), k.mute);
+        if r.height() < 24. { return; } let mut to = None; let p = ui.painter(); p.text(pos2(r.left(), r.top() + 12.), Align2::LEFT_CENTER, "История", k.title(), k.text);
         let (back, forth) = (self.tale.back(), self.tale.forth()); let wide = |t: &str| p.layout_no_wrap(t.into(), k.body(), k.text).size().x; let gap = 18.; let x = r.right() - wide("Назад") - gap - wide("Вперёд");
         let (b, end) = parts::word(ui, k, pos2(x, r.top()), "Назад", back.is_some()); if b.clicked() { to = back; } if parts::word(ui, k, pos2(end + gap, r.top()), "Вперёд", forth.is_some()).0.clicked() { to = forth; }
-        let list = Rect::from_min_max(r.left_top() + vec2(0., 34.), r.max); if list.height() < 30. { self.visit(to); return; }
+        let list = Rect::from_min_max(r.left_top() + vec2(0., 44.), r.max); if list.height() < 30. { self.visit(to); return; }
         let rows = self.tale.rows(); let (high, step) = (27., 18.); let seen = std::mem::take(&mut self.tale_top);
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| egui::ScrollArea::vertical().id_salt("story").auto_shrink([false; 2]).show(ui, |ui| {
             let (area, _) = ui.allocate_exact_size(vec2(list.width() - 12., rows.len() as f32 * high), Sense::hover()); let dot = |i: usize| area.left_top() + vec2(8. + rows[i].lane.min(6) as f32 * step, (i as f32 + 0.5) * high); let p = ui.painter();
@@ -335,7 +341,7 @@ impl App {
             title(ui, "Шкурка"); ui.add_space(8.);
             egui::Grid::new("skins").spacing(vec2(20., 14.)).show(ui, |ui| for (i, s) in SKINS.iter().enumerate() { if parts::sample(ui, now, s, i == self.skin).clicked() { pick = Some(i); } if i % 2 == 1 { ui.end_row(); } });
             ui.add_space(14.); title(ui, "Клавиши"); ui.add_space(6.);
-            egui::Grid::new("keys").spacing(vec2(24., 5.)).show(ui, |ui| for (a, b) in [("Пробел", "держать: исходный снимок"), ("Колесо", "ближе и дальше"), ("Двойной щелчок", "к зёрнам и обратно"), ("Стрелки", "соседняя плитка"), ("C", "карусель: выбирать крупно"), ("1, 2, 3, 4", "шаги по порядку"), ("F", "один снимок на весь экран"), ("Ctrl Z, Ctrl Shift Z", "назад и вперёд по истории"), ("Ctrl O, Ctrl S", "открыть, сохранить")] { ui.label(egui::RichText::new(a).color(now.text)); ui.label(egui::RichText::new(b).color(now.mute)); ui.end_row(); });
+            egui::Grid::new("keys").spacing(vec2(24., 5.)).show(ui, |ui| for (a, b) in [("Пробел", "держать: исходный снимок"), ("Колесо", "ближе и дальше"), ("Двойной щелчок", "к зёрнам и обратно"), ("Стрелки", "соседняя плитка"), ("C", "карусель: выбирать крупно"), ("H", "история"), ("1, 2, 3, 4", "шаги по порядку"), ("F", "один снимок на весь экран"), ("Ctrl Z, Ctrl Shift Z", "назад и вперёд по истории"), ("Ctrl O, Ctrl S", "открыть, сохранить")] { ui.label(egui::RichText::new(a).color(now.text)); ui.label(egui::RichText::new(b).color(now.mute)); ui.end_row(); });
         });
         if m.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) { self.choosing = false; }
         if let Some(i) = pick { self.skin = i; SKINS[i].wear(ctx); skin::remember(i); }
@@ -386,7 +392,7 @@ impl eframe::App for App {
             let all = ui.max_rect(); if self.alone { self.picture(ui, k, all); return; }
             if self.reel.is_some() { self.reel(ui, k, all); self.around(ui, k, all); return; }
             let (left, right) = (all.left() + STEPS_WIDE, all.right() - 24. - SIDE - 28.);
-            self.picture(ui, k, Rect::from_min_max(pos2(left, all.top() + 22.), pos2(right, all.bottom() - 156.)));
+            self.picture(ui, k, Rect::from_min_max(pos2(left, all.top() + 64.), pos2(right, all.bottom() - 156.)));
             self.tiles(ui, k, Rect::from_min_max(pos2(left, all.bottom() - 142.), pos2(right, all.bottom() - 10.)));
             self.around(ui, k, all);
         });

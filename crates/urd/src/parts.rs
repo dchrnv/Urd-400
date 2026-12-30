@@ -67,13 +67,6 @@ pub fn tile(ui: &mut Ui, s: &Skin, name: &str, tex: Option<TextureId>, on: bool)
     focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::selected(Role::RadioButton, true, on, name)); resp
 }
 
-/// Знак шкурки: два её цвета
-pub fn swatch(ui: &Ui, s: &Skin, right: Pos2) -> Response {
-    let r = Rect::from_min_size(right - vec2(18., 0.), vec2(18., 18.)); let resp = ui.interact(r.expand(8.), Id::unique("swatch"), Sense::click()); hand(ui, &resp); let p = ui.painter();
-    p.rect_filled(Rect::from_min_max(r.min, r.center_bottom()), 0., s.accent); p.rect_filled(Rect::from_min_max(r.center_top(), r.max), 0., s.mute); if resp.hovered() { p.rect_stroke(r.expand(4.), 0., Stroke::new(1., s.text), egui::StrokeKind::Inside); }
-    focus(ui, s, &resp); resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, "Шкурка и клавиши")); resp
-}
-
 /// Шкурка в окошке выбора
 pub fn sample(ui: &mut Ui, now: &Skin, s: &Skin, on: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(236., 84.), Sense::click()); hand(ui, &resp); let p = ui.painter(); let r = Rect::from_min_size(rect.min, vec2(236., 46.));
