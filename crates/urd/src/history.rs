@@ -1,5 +1,5 @@
 //! Дерево изменений одного снимка. Вернулся назад и пошёл иначе: прежняя ветка остаётся.
-use urd_core::{FILMS, LENSES, Light, PAPERS, Recipe};
+use urd_core::fx::{BLENDS, DIALS, Dial, FORMS, LEAK_FORM, SECTIONS, SEED, Show}; use urd_core::{FILMS, LENSES, Light, PAPERS, Recipe};
 
 pub struct Node { pub recipe: Recipe, pub name: String, kind: &'static str, up: Option<usize>, down: Vec<usize>,
     /// куда ведёт «Вперёд»
@@ -47,12 +47,15 @@ pub fn stop(l: usize, open: f32) -> String { let s = LENSES[l].stop(open); forma
 pub fn deep(v: f32) -> &'static str { if v < 0.25 { "пейзаж" } else if v > 0.75 { "портрет" } else { "между" } }
 pub fn size(v: f32) -> String { if v == 1. { "настоящий".into() } else if v < 9.95 { format!("×{v:.1}").replace('.', ",") } else { format!("×{v:.0}") } }
 
+/// Число на ручке
+pub fn value(d: &Dial, i: usize, v: f32) -> String { match d.show { Show::Signed => signed(v, 100., 0), Show::Part => part(v), Show::Degree => format!("{v:.0}°"), Show::Raw => format!("{v:.1}").replace('.', ","), Show::Choice => (if i == LEAK_FORM { FORMS.get(v as usize) } else { BLENDS.get(v as usize) }).map_or(String::new(), |s| s.to_lowercase()) } }
+
 type Part = (&'static str, &'static str, fn(&Light) -> f32);
 const LIGHT: [Part; 9] = [("warm", "Тепло", |l| l.warm), ("tint", "Оттенок", |l| l.tint), ("contrast", "Контраст", |l| l.contrast), ("high", "Света", |l| l.high), ("low", "Тени", |l| l.low), ("white", "Белые", |l| l.white), ("black", "Чёрные", |l| l.black), ("vivid", "Сочность", |l| l.vivid), ("sat", "Насыщенность", |l| l.sat)];
 
 /// Что изменилось, словами
 fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
-    let light = |r: &Recipe| r.ev == 0. && r.cmy == [0.; 3] && r.light == Light::default();
+    let light = |r: &Recipe| r.ev == 0. && r.cmy == [0.; 3] && r.light == Light::default() && r.fx == Default::default();
     if a.paper != b.paper { return ("paper", PAPERS[b.paper].name.into()); }
     if a.film != b.film { return ("film", FILMS[b.film].name.into()); }
     if a.lens != b.lens { return ("lens", b.lens.map_or("Без объектива".into(), |l| LENSES[l].name.into())); }
@@ -60,6 +63,11 @@ fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
     if a.ev != b.ev { return ("ev", format!("Экспозиция {}", signed(b.ev, 1., 1))); }
     for (i, (k, n)) in [("c", "Голубой"), ("m", "Пурпурный"), ("y", "Жёлтый")].into_iter().enumerate() { if a.cmy[i] != b.cmy[i] { return (k, format!("{n} {}", signed(b.cmy[i], 100., 0))); } }
     for (k, n, f) in LIGHT { let v = f(&b.light); if f(&a.light) != v { return (k, format!("{n} {}", signed(v, 100., 0))); } }
+    if let Some(i) = (0..DIALS.len()).find(|i| a.fx[*i] != b.fx[*i]) {
+        let d = &DIALS[i]; if let Some(s) = SECTIONS.iter().find(|s| i >= s.2 && i < s.3 && a.fx.touched(s.2, s.3) && !b.fx.touched(s.2, s.3)) { return ("clear", format!("{}: сброс", s.1)); }
+        if i == SEED { return ("seed", "Другой узор".into()); } let v = value(d, i, b.fx[i]); return (d.id, if d.group.is_empty() { format!("{} {v}", d.name) } else { format!("{}: {} {v}", d.group, d.name.to_lowercase()) });
+    }
+    if a.mute != b.mute { let i = (a.mute ^ b.mute).trailing_zeros(); let n = SECTIONS.iter().find(|s| s.0 == i).map_or(["Свет", "Цвет", "Цветные стёкла"][i.min(2) as usize], |s| s.1); return ("mute", format!("{n}: {}", if b.mute >> i & 1 == 1 { "погашено" } else { "включено" })); }
     if a.cut != b.cut { return if a.cut.turn != b.cut.turn && a.cut.quarter == b.cut.quarter && a.cut.flip == b.cut.flip { ("cut", format!("Горизонт {}°", signed(b.cut.turn, 1., 1))) } else { ("cut", "Кадр".into()) }; }
     if a.open != b.open { return ("open", format!("Диафрагма {}", b.lens.map_or(String::new(), |l| stop(l, b.open)))); }
     if a.mm != b.mm { return ("mm", format!("Фокусное {:.0} мм", b.mm)); }

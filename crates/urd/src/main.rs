@@ -7,6 +7,7 @@ mod crop;
 mod files;
 mod history;
 mod parts;
+mod scope;
 mod skin;
 
 const HELP: &str = "Urd 400
@@ -25,6 +26,7 @@ const HELP: &str = "Urd 400
     --cmy г,п,ж     голубое, пурпурное, жёлтое стекло, каждое от -1 до 1
     --ev число                            экспозиция в ступенях (0)
     --light девять чисел от -1 до 1        контраст, света, тени, белые, чёрные, тепло, оттенок, сочность, насыщенность
+    --fx имя=число,...                     остальные ручки сцены, список в crates/urd-core/src/fx.rs
     --cut x,y,w,h   кадр: середина и размер, доли снимка (0.5,0.5,1,1)
     --turn число    горизонт в градусах, по часовой
     --size число                          размер зерна (1 = как на плёнке; сетки сразу крупнее)
@@ -55,6 +57,7 @@ fn batch(args: &[String]) -> Result<(), String> {
             "--focus" => { let v = list(next()?)?; if v.len() != 2 { return Err("--focus ждёт два числа: x,y".into()); } focus = Some((v[0].clamp(0., 1.), v[1].clamp(0., 1.))); }
             "--cmy" => { let v = list(next()?)?; r.cmy = v.try_into().map_err(|_| "--cmy ждёт три числа")?; r.cmy = r.cmy.map(|c: f32| c.clamp(-1., 1.)); }
             "--light" => { let v = list(next()?)?; if v.len() != 9 { return Err("--light ждёт девять чисел".into()); } r.light = urd_core::Light { contrast: v[0], high: v[1], low: v[2], white: v[3], black: v[4], warm: v[5], tint: v[6], vivid: v[7], sat: v[8] }; }
+            "--fx" => for one in next()?.split(',') { let (id, v) = one.split_once('=').ok_or("--fx ждёт имя=число")?; let i = urd_core::fx::DIALS.iter().position(|d| d.id == id).ok_or_else(|| format!("нет ручки «{id}»"))?; let d = &urd_core::fx::DIALS[i]; r.fx.0[i] = number(v, d.lo, d.hi)?; },
             "--cut" => { let v = list(next()?)?; if v.len() != 4 { return Err("--cut ждёт четыре числа".into()); } r.cut.c = [v[0], v[1]]; r.cut.s = [v[2], v[3]]; }
             "--turn" => r.cut.turn = number(next()?, -45., 45.)?,
             "--ev" => r.ev = next()?.parse().map_err(|_| "экспозиция должна быть числом")?,
@@ -69,6 +72,7 @@ fn batch(args: &[String]) -> Result<(), String> {
     r.grain_size = size.unwrap_or(urd_core::FILMS[r.film].home()); let img = files::open(input.as_ref())?;
     let engine = pollster::block_on(urd_core::Engine::headless())?;
     let photo = engine.load(&img, 8192); r.cut.tidy([img.width() as f32, img.height() as f32]);
+    if r.lens.is_none() && r.fx[urd_core::fx::HAZE] != 0. { engine.attach(&photo, std::sync::Arc::new(urd_core::depth::look(&img))); }
     if r.lens.is_some() { let d = urd_core::depth::look(&img); r.focus = match focus { Some((x, y)) => [x, y, d.at(x, y)], None => d.subject() }; r.deep = deep.unwrap_or(d.scene); println!("{}", if r.deep < 0.25 { "Пейзаж" } else if r.deep > 0.75 { "Портрет" } else { "Между пейзажем и портретом" }); engine.attach(&photo, std::sync::Arc::new(d)); }
     let done = engine.render(&photo, &r, |k| { eprint!("\rПроявляю: {:.0} %", k * 100.); true }).ok_or("остановлено")?;
     eprintln!(); files::save(&done, out.as_ref())
