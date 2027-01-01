@@ -7,6 +7,8 @@
 - Снимок из зёрен: A. Newson, J. Delon, B. Galerne, «A Stochastic Film Grain Model for Resolution-Independent Rendering», Computer Graphics Forum, 2017. Взята идея из статьи, код авторов не использован.
 - Край человека по соседним точкам: A. Levin, D. Lischinski, Y. Weiss, «A Closed-Form Solution to Natural Image Matting», CVPR, 2006. Реализация своя.
 - Уточнение края силуэта: K. He, J. Sun, X. Tang, «Guided Image Filtering», ECCV, 2010. Реализация своя.
+- Небо на снимке: Y. Shen, Q. Wang, «Sky Region Detection in a Single Image for Autonomous Ground Robot Navigation», Int. J. of Advanced Robotic Systems, 2013. Взята мысль, реализация своя.
+- Убрать лишнее: C. Barnes и др., «PatchMatch», SIGGRAPH, 2009; Y. Wexler, E. Shechtman, M. Irani, «Space-Time Completion of Video», IEEE TPAMI, 2007; A. Newson и др., «Video Inpainting of Complex Scenes», SIAM J. Imaging Sciences, 2014. Взяты мысли, реализация своя.
 - Прямые линии для автогоризонта: R. Grompone von Gioi, J. Jakubowicz, J.-M. Morel, G. Randall, «LSD: A Fast Line Segment Detector with a False Detection Control», IEEE TPAMI, 2010. Взята мысль, реализация своя и проще.
 
 ## Главные библиотеки
@@ -30,6 +32,10 @@
 - Jost, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-Jost.txt)
 - Cormorant Garamond, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-CormorantGaramond.txt)
 - Caveat, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-Caveat.txt), собран из частей: латиница и кириллица в одном файле
+- Shantell Sans, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-ShantellSans.txt), жирное начертание, только латиница и кириллица
+- Marck Script, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-MarckScript.txt), без изменений
+- Bad Script, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-BadScript.txt), только латиница и кириллица
+- Amatic SC, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-AmaticSC.txt), только латиница и кириллица
 - Fira Mono, лицензия [OFL-1.1](crates/urd/fonts/LICENSE-FiraMono.txt), собран так же
 
 ## Все библиотеки
@@ -246,4 +252,5 @@
 
 - MiDaS v2.1 small, Intel ISL, лицензия [MIT](crates/urd-core/data/LICENSE-MiDaS.txt), https://github.com/isl-org/MiDaS. Веса в `crates/urd-core/data/depth.bin`, приведены к одному байту на число; выполняющий их код свой.
 - MODNet, Zhanghan Ke и др., лицензия [Apache 2.0](crates/urd-core/data/LICENSE-MODNet.txt), https://github.com/ZHKKKe/MODNet. Граница человека. Веса в `crates/urd-core/data/matte.bin`, изменены: приведены к одному байту на число, часть слоёв сложена.
+- Real-ESRGAN (realesr-general-x4v3), Xintao Wang и др., лицензия [BSD-3-Clause](crates/urd-core/data/LICENSE-Real-ESRGAN.txt), https://github.com/xinntao/Real-ESRGAN. Линии при увеличении. Веса в `crates/urd-core/data/raise.bin`, приведены к половинной точности и переставлены; выполняющий их код свой.
 - MediaPipe Selfie Segmentation, Google, лицензия [Apache 2.0](crates/urd-core/data/LICENSE-MediaPipe.txt), https://github.com/google-ai-edge/mediapipe. Есть ли на снимке человек. Веса в `crates/urd-core/data/person.bin`, изменены: приведены к одному байту на число.

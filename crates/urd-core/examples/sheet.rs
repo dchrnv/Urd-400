@@ -4,7 +4,6 @@ fn main(){ let a:Vec<String>=std::env::args().collect(); let mode=&a[1]; let sid
   let b=Recipe{grain:false,film:2,focus:sub,..Default::default()}; let mut v:Vec<(String,Recipe)>=vec![];
   match mode.as_str(){ "paper"=>for i in 0..PAPERS.len(){ v.push((PAPERS[i].name.into(),Recipe{paper:i,..b})); },
    "lens"=>{ for i in 0..LENSES.len(){ v.push((LENSES[i].name.into(),Recipe{lens:Some(i),open:1.,film:4,..b})); } },
-   "mm"=>for mm in [40.,50.,70.,95.,135.]{ v.push((format!("{mm} мм"),Recipe{lens:Some(0),open:0.15,mm,film:4,..b})); },
    "mesh"=>for i in 5..FILMS.len(){ v.push((FILMS[i].name.into(),Recipe{film:i,grain:true,grain_size:a[3].parse::<f32>().unwrap()/FILMS[i].cell,..b})); },
    "tilt"=>for i in 0..5{ v.push((format!("{i}"),Recipe{paper:MIRROR,tilt:i as f32/4.,..b})); },
    _=>{} }

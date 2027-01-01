@@ -1,0 +1,22 @@
+//! Пробные листы карты: `map что снимок...`
+use urd_core::{*, lab::*};
+fn main() {
+    let a: Vec<String> = std::env::args().collect(); let e = pollster::block_on(Engine::headless()).unwrap();
+    for f in &a[2..] { let img = image::open(f).unwrap().into_rgba8(); let k = 330. / img.width().max(img.height()) as f32; let img = image::imageops::resize(&img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32, image::imageops::FilterType::Lanczos3); let p = e.load(&img, 8192);
+        let b = Recipe { grain: false, ..Default::default() }; let port = FILMS.iter().position(|f| f.id == "portra400").unwrap(); let mut v: Vec<(String, Recipe)> = vec![("как есть".into(), b)];
+        match a[1].as_str() {
+            "filter" => for (i, x) in FILTERS.iter().enumerate().skip(1) { let mut r = Recipe { film: if x.group == 0 { 2 } else { 0 }, ..b }; r.lab.filter[x.group as usize] = i as u8; v.push((x.name.into(), r)); },
+            "instant" => { for (i, f) in FILMS.iter().enumerate() { if f.kind == KIND_INSTANT { v.push((f.name.into(), Recipe { film: i, ..b })); } } let sx = FILMS.iter().position(|f| f.id == "p600").unwrap(); let pack = FILMS.iter().position(|f| f.id == "pola108").unwrap(); for (i, x) in FLAWS.iter().enumerate().skip(1) { let mut r = Recipe { film: if x.k[0] == 2. { pack } else { sx }, ..b }; r.lab.flaw[i - 1] = 0.7; r.lab.seed = i as f32; v.push((x.name.into(), r)); } for i in 2..CARDS.len() { let mut r = Recipe { film: if i > 7 { pack } else { sx }, ..b }; r.lab.card = i as u8; r.lab.rim = (i % RIMS.len()) as u8; v.push((CARDS[i].name.into(), r)); } for w in [-1., 1.] { let mut r = Recipe { film: sx, ..b }; r.lab.warmth = w; v.push((format!("{w}"), r)); } let mut r = Recipe { film: sx, ..b }; r.lab.stale = 35.; v.push(("старая".into(), r)); }
+            "look" => { for i in 2..look::LOOKS.len() { let mut r = b; r.lab.look = i as u8; v.push((look::LOOKS[i].name.into(), r)); } for m in [-1., 1.] { let mut r = b; r.lab.mood = m; v.push((format!("настроение {m}"), r)); } for (k, o) in a[2..].iter().enumerate().filter(|x| x.1 != f) { let mut r = b; r.lab.look = 1; r.lab.look_power = 1.; r.lab.vibe = look::learn(&image::open(o).unwrap().into_rgba8()); v.push((format!("с {k}"), r)); } }
+            "glass" => for i in glasses() { v.push((LENSES[i].name.into(), Recipe { lens: Some(i), ..b })); },
+            "film" => for (i, x) in FILMS.iter().enumerate().skip(1) { if !x.is_mesh() { v.push((x.name.into(), Recipe { film: i, grain: x.kind == KIND_GRAIN, ..b })); } },
+            "bath" => { for (i, x) in BATHS.iter().enumerate().skip(1) { let film = FILMS.iter().position(|f| f.kind == x.group && f.id != "tmax100").unwrap(); let mut r = Recipe { film, ..b }; r.lab.bath = i as u8; v.push((x.name.into(), r)); } for i in 1..TRICKS.len() { for film in [2, port] { let mut r = Recipe { film, ..b }; r.lab.trick = i as u8; v.push((TRICKS[i].name.into(), r)); } } for s in [25., 80.] { let mut r = Recipe { film: port, ..b }; r.lab.stale = s; v.push((format!("{s} лет"), r)); } for s in [-2., 3.] { let mut r = Recipe { film: 2, ..b }; r.lab.push = s; v.push((format!("пуш {s}"), r)); } }
+            "paper" => for (i, x) in PAPERS.iter().enumerate().skip(1) { v.push((x.name.into(), Recipe { paper: i, ..b })); },
+            "mat" => { for i in 1..KINDS.len() { let mut r = Recipe { paper: 1, ..b }; r.mat.kind = i as u8; r.mat.tint = KINDS[i].tint; v.push((KINDS[i].name.into(), r)); } for x in 0..4 { let mut r = b; r.mat.kind = if x == 3 { 7 } else { 2 }; r.mat.tint = KINDS[r.mat.kind as usize].tint; r.mat.extra = 1 << x; v.push((EXTRAS[x].0.into(), r)); } }
+            _ => for s in &SETS { v.push((s.name.into(), Recipe { grain: false, ..wear(&b, &s.recipe()) })); },
+        }
+        let c = 7u32; let (w, h) = (338, 338); let mut s = image::RgbaImage::from_pixel(c * w, (v.len() as u32).div_ceil(c) * h, image::Rgba([40, 40, 40, 255]));
+        for (i, (n, r)) in v.iter().enumerate() { let m = e.render(&p, r, |_| true).unwrap(); let k = 330. / m.width().max(m.height()) as f32; let m = image::imageops::resize(&m, (m.width() as f32 * k) as u32, (m.height() as f32 * k) as u32, image::imageops::FilterType::Triangle); println!("{i} {n}"); image::imageops::replace(&mut s, &m, (i as u32 % c * w) as i64 + 4, (i as u32 / c * h) as i64 + 4); }
+        s.save(format!("/tmp/map-{}-{}.png", a[1], std::path::Path::new(f).file_stem().unwrap().to_string_lossy())).unwrap();
+    }
+}

@@ -99,3 +99,38 @@ fn flare(uv: vec2f, form: i32, seed: f32) -> vec3f {
   }
   return vec4f(c, 1.);
 }
+
+// светофильтры перед объективом. t1 светлое вблизи, t2 всё вдали. p0 цвет и сила, p1 дымка, p2 верх градиента и сила, p3 граница, мягкость, поворот, p4 размеры
+@fragment fn sieve(v: V) -> @location(0) vec4f {
+  var c = max(tap(t0, v.uv), vec3f(0.));
+  if (U.p[1].w > .5) { let far = tap(t2, v.uv); let keep = U.p[1].z; let sum = U.p[1].x * tap(t1, v.uv) + U.p[1].y * far * .55; let y = lu(c); c = mix(c, c * (1. - .45 * (U.p[1].x + U.p[1].y)) + sum * .8, mix(1., smoothstep(0., .22, y + lu(far) * .35), max(keep, 0.))); c += max(-keep, 0.) * U.p[1].y * (.10 + .35 * lu(far)) * vec3f(.97, 1., 1.03); }
+  if (U.p[2].w > 0.) { let a = U.p[4].xy; let d = (v.uv - vec2f(.5, U.p[3].x)) * a; let t = dot(d, vec2f(-sin(U.p[3].z), cos(U.p[3].z))); c *= mix(vec3f(1.), U.p[2].xyz, U.p[2].w * smoothstep(U.p[3].y, -U.p[3].y, t)); }
+  // потерянную яркость возвращает выдержка: серое остаётся той же светлоты
+  if (U.p[0].w > 0.) { let f = mix(vec3f(1.), U.p[0].xyz, U.p[0].w); c *= f / lu(f); }
+  return vec4f(c, 1.);
+}
+// Огни сквозь диафрагму. t0 снимок. p0: лепестков, открытость, отблески, черта   p1: размеры, сколько огней   p2…: место, сила, цвет одним числом
+fn paint_of(n: f32) -> vec3f { let k = u32(n); return pow(vec3f(f32(k >> 16u), f32((k >> 8u) & 255u), f32(k & 255u)) / 255., vec3f(1.5)); }
+// насколько точка внутри отверстия: у прикрытой диафрагмы стороны прямые, у открытой почти круг
+fn hole(d: vec2f, r: f32, n: f32, open: f32) -> f32 { let seg = 6.2831853 / n; let a = atan2(d.y, d.x) + .35; let side = length(d) * cos((fract(a / seg) - .5) * seg) / cos(seg * .5); return mix(side, length(d), smoothstep(.55, 1., open)) / r; }
+@fragment fn irises(v: V) -> @location(0) vec4f {
+  let c = tap(t0, v.uv); let n = U.p[0].x; let open = U.p[0].y; let shut = 1. - open; let px = 1. / max(f32(textureDimensions(t0).x), f32(textureDimensions(t0).y)); var s = vec3f(0.); let at = (v.uv - .5) * U.p[1].xy;
+  for (var i = 0; i < i32(U.p[1].w); i++) {
+    let f = U.p[2 + i]; let tint = paint_of(f.w); let o = (f.xy - .5) * U.p[1].xy; let d = at - o; let r = length(d);
+    if (n > 0.) {
+      // чётное число лепестков: лучи двух сторон совпадают; нечётное: их вдвое больше. Света на всех столько же
+      let odd = (i32(n) & 1) == 1; let lines = select(n * .5, n, odd); let far = (.018 + .085 * shut) * (.4 + .6 * f.z); let w = max(.0011 * (.7 + .5 * f.z), px * .8);
+      if (r < far) { var a = 0.; for (var j = 0; j < i32(lines); j++) { let g = .26 + f32(j) * 3.14159265 / lines; let q = vec2f(cos(g), sin(g)); let t = abs(dot(d, q)); let off = abs(dot(d, vec2f(-q.y, q.x))); let e = clamp(1. - t / far, 0., 1.); let k = w * (.25 + .75 * e); a += e * e * e * exp(-off * off / (k * k)); }
+        // к концу луч краснеет: длинная волна отклоняется сильнее
+        let t = r / far; s += a * mix(vec3f(1.), tint, .3 + .5 * t) * mix(vec3f(1.), vec3f(1.15, .95, .78), t) * f.z * pow(shut, .7) * 1.5 * pow(3. / lines, .5); }
+      // отблески только от двух главных огней: чем сильнее огонь и чем дальше он от середины, тем они заметнее
+      let out = smoothstep(.06, .22, length(o)); let power = f.z * f.z * U.p[0].z * out * select(0., 1. - .45 * f32(i), i < 2);
+      if (power > .01) { for (var j = 0; j < 7; j++) {
+        var ms = array<f32, 7>(.52, .24, -.18, -.42, -.74, -1.05, -1.5); var bs = array<f32, 7>(.012, .021, .009, .030, .016, .044, .026); let m = ms[j]; let big = bs[j] * (.55 + .75 * open); var cs = array<vec3f, 7>(vec3f(1., .72, .42), vec3f(.45, .85, .70), vec3f(.95, .55, .85), vec3f(.50, .68, 1.), vec3f(.98, .85, .50), vec3f(.48, .80, .62), vec3f(.72, .58, 1.)); let col = cs[j];
+        let e = at - o * m; if (length(e) > big * 1.3) { continue; } let q = hole(e, big, n, open); let soft = max(px * 1.2 / big, .035); let inside = 1. - smoothstep(1. - soft, 1. + soft, q); let edge = smoothstep(.72, .97, q); s += col * mix(vec3f(1.), tint, .35) * inside * (.55 + .75 * edge) * power * .062 * (1.15 - .75 * open);
+      } }
+    }
+    if (U.p[0].w > 0.) { let far = .20 * (.4 + .6 * f.z); let t = clamp(1. - abs(d.x) / far, 0., 1.); let k = max(.0014 * (.35 + .65 * t), px * .7); s += vec3f(.35, .68, 1.25) * t * t * t * exp(-d.y * d.y / (k * k)) * f.z * .75 * U.p[0].w; }
+  }
+  return vec4f(c + s, 1.);
+}

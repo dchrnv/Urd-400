@@ -1,6 +1,6 @@
 //! Шкурки окна. Поверхность у окна одна, ровная; снимок шкурка не красит.
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, vec2};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicU8, Ordering}}};
 
 pub struct Skin {
     pub id: &'static str, pub name: &'static str,
@@ -21,17 +21,23 @@ pub static SKINS: [Skin; 4] = [
     Skin { id: "bumaga", name: "Бумага", field: c(0xd6d6d5), line: c(0xaaa8a4), text: c(0x28231e), soft: c(0x463f37), mute: c(0x5a5249), accent: c(0x54803a), mark: c(0x4b7d2e), light: true, fine: false },
 ];
 
+/// Шрифт окна: нулевой значит свой у каждой шкурки
+pub const FONTS: [&str; 3] = ["Как в шкурке", "Onest", "Jost"];
+static FONT: AtomicU8 = AtomicU8::new(0);
+pub fn set_font(i: usize) { FONT.store(i as u8, Ordering::Relaxed); }
+
 impl Skin {
+    fn thin(&self) -> bool { match FONT.load(Ordering::Relaxed) { 1 => false, 2 => true, _ => self.fine } }
     pub fn title(&self) -> FontId { FontId::new(if self.fine { 28. } else { 21. }, FontFamily::Name("title".into())) }
-    pub fn body(&self) -> FontId { FontId::proportional(if self.fine { 18. } else { 17. }) }
-    pub fn small(&self) -> FontId { FontId::proportional(if self.fine { 16. } else { 15. }) }
+    pub fn body(&self) -> FontId { FontId::proportional(if self.thin() { 18. } else { 17. }) }
+    pub fn small(&self) -> FontId { FontId::proportional(if self.thin() { 16. } else { 15. }) }
 
     pub fn wear(&self, ctx: &egui::Context) {
         let mut f = FontDefinitions::default();
         f.font_data.insert("onest".into(), Arc::new(FontData::from_static(include_bytes!("../fonts/Onest-Medium.ttf"))));
         f.font_data.insert("jost".into(), Arc::new(FontData::from_static(include_bytes!("../fonts/Jost-Regular.ttf"))));
         f.font_data.insert("cormorant".into(), Arc::new(FontData::from_static(include_bytes!("../fonts/CormorantGaramond-MediumItalic.ttf"))));
-        f.families.entry(FontFamily::Proportional).or_default().insert(0, if self.fine { "jost" } else { "onest" }.into());
+        f.families.entry(FontFamily::Proportional).or_default().insert(0, if self.thin() { "jost" } else { "onest" }.into());
         f.families.insert(FontFamily::Name("title".into()), vec![if self.fine { "cormorant" } else { "onest" }.into(), "onest".into()]);
         ctx.set_fonts(f);
         ctx.set_theme(if self.light { egui::Theme::Light } else { egui::Theme::Dark });

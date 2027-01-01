@@ -25,6 +25,21 @@ fn scratches(q: vec2f, n: f32, share: f32) -> f32 {
 fn cracks(q: vec2f, n: f32) -> f32 { let p = q * n + (.10 + n * .006) * vec2f(vn(q * 30.), vn(q * 30. + 9.)); let i = floor(p); var a = 9.; var b = 9.; for (var y = -1; y < 2; y++) { for (var x = -1; x < 2; x++) { let c = i + vec2f(f32(x), f32(y)); let d = distance(p, c + vec2f(hs(c), hs(c + 41.))); if (d < a) { b = a; a = d; } else { b = min(b, d); } } } return 1. - smoothstep(.0, .0016 * n + .002, b - a); }
 fn finger(q: vec2f, at: vec2f, r: f32, a: f32) -> f32 { let p = turn(q - at, a) / vec2f(r * .72, r); let l = length(p); if (l > 1.) { return 0.; } let c = p + vec2f(0., .28); let ln = sin((length(c * vec2f(1., .8)) + .10 * vn(p * 3.)) * 62.); return smoothstep(.1, .8, ln) * smoothstep(1., .6, l) * smoothstep(.25, .6, vn(p * 7. + 3.)); }
 
+// рельеф бумаги по номеру из списка фактур, около нуля
+fn weave(q: vec2f, id: i32) -> f32 {
+  switch id {
+    case 1: { return (fbm(q * 700.) - .5) * .5; } case 2: { return fibre(q); }
+    case 3: { let p = q * 210.; return .5 * sin(p.x * 3.14159) * sin(p.y * 3.14159) + .4 * sin(p.x * 3.14159 + 1.5708 * step(.5, fract(p.y * .5))) * .5 + (vn(q * 500.) - .5) * .5; }
+    case 4: { return (fbm(q * 95.) - .5) * 2.2; } case 5: { return (fbm(q * vec2f(240., 380.)) - .5) * 1.1 + fibre(q * .6) * .6; }
+    case 6: { let p = turn(q, .785) * 260.; return .55 * sin(p.x * 3.14159) * sin(p.y * 3.14159); }
+    case 7: { return .30 * sin(q.y * 1130.) + .5 * smoothstep(.94, 1., cos(q.x * 150.)) + (vn(q * 400.) - .5) * .3; }
+    case 8: { return fibre(q * .35) * 2.2 + (fbm(q * 60.) - .5) * .8; } case 9: { return (fbm(q * 48.) - .5) * 3.2; } default: { return 0.; }
+  }
+}
+// лист под краской: тон и рельеф, выбранные отдельно. p14: тон и выбран ли он, p15.x: рельеф
+fn laidon(c: vec3f, q: vec2f) -> vec3f { var o = c; if (U.p[14].w > .5) { o *= mix(vec3f(1.), U.p[14].xyz, .25 + .75 * smoothstep(0., .9, dot(c, LW))); } let w = i32(U.p[15].x); if (w > 0) { let fine = w == 3 || w == 6 || w == 7; let px = U.p[0].z / max(U.p[9].x, U.p[9].y) * 250.; o *= 1. + weave(q, w) * .16 * U.p[6].y * select(1., smoothstep(1., .35, px), fine); } return o; }
+// точки печатной краски: сколько её нужно, угол, точек на длинную сторону
+fn dot_of(q: vec2f, ink: f32, a: f32, n: f32) -> f32 { let p = turn(q, a) * n; let h = .5 + .25 * (cos(6.2831853 * p.x) + cos(6.2831853 * p.y)); let px = U.p[0].z / max(U.p[9].x, U.p[9].y) * n; let e = clamp(px * 1.6, .06, 1.5); return mix(smoothstep(-e, e, ink - 1. + h * 1.), ink, smoothstep(.35, .9, px)); }
 // p6: чем сделан, фактура, возраст, край   p7.x: наклон дагеротипа
 fn material(c: vec3f, q: vec2f, s: vec2f) -> vec3f {
   let id = i32(U.p[6].x); let tex = U.p[6].y; let age = U.p[6].z; let edge = U.p[6].w; var v = pow(clamp(dot(c, LW) / .9, 0., 1.), 1. / 2.2); let sd = side(q, s);
@@ -71,6 +86,39 @@ fn material(c: vec3f, q: vec2f, s: vec2f) -> vec3f {
     case 11: { // оротон
       let g = .5 + .5 * sin((q.x * .8 + q.y) * 3.4 + .6); let leaf = (fbm(q * 130.) - .5) * .20 * tex + (fbm(q * 15.) - .5) * .08 * tex; let p = ramp(v, vec3f(.070, .038, .020), vec3f(.325, .185, .065), vec3f(.76, .53, .20), vec3f(1.0, .87, .545)); return p * (1. + (leaf + (g - .5) * .26) * (.25 + v)) * (1. - .5 * age * smoothstep(.10, 0., sd.x + (fbm(q * 9.) - .5) * .07));
     }
+    // ---- черновики
+    case 13: { let p = ramp(v, vec3f(.050, .040, .038), vec3f(.30, .27, .25), vec3f(.66, .62, .57), vec3f(.95, .925, .87)); return p * (1. + fibre(q) * .04 * tex * v) + .025 * tex * (vn(q * 300.) - .5) * (1. - v); }
+    case 14: { let f = fibre(q); v = clamp(.10 + v * .86 + f * .10 * tex, 0., 1.); return mix(ramp(v, vec3f(.34, .20, .165), vec3f(.53, .375, .31), vec3f(.76, .64, .54), vec3f(.94, .90, .82)), vec3f(.92, .87, .77), age * .4) * (1. + f * .05 * tex); }
+    case 15: { let f = fibre(q); let paper = vec3f(.94, .905, .83); return mix(paper, ramp(clamp(v + f * .05 * tex, 0., 1.), vec3f(.125, .070, .045), vec3f(.34, .215, .15), vec3f(.68, .545, .42), paper), brush(q, s, edge)) * (1. + f * .04 * tex); }
+    case 16: { let f = fibre(q); let pat = (fbm(q * 210.) - .5) * .55 + (vn(q * 420.) - .5) * .35; v = clamp(v + pat * .42 * tex * (1.1 - v), 0., 1.); let paper = vec3f(.935, .915, .86); return mix(paper, ramp(v, vec3f(.10, .095, .10), vec3f(.33, .31, .30), vec3f(.67, .64, .59), paper), brush(q, s, edge * .5)) * (1. + f * .05 * tex); }
+    case 17: { let f = fibre(q); let t = (fbm(q * 620.) - .5) * .16 * tex; return ramp(clamp(v * .98 + t * (1. - v), 0., 1.), vec3f(.075, .065, .062), vec3f(.31, .285, .265), vec3f(.65, .615, .565), vec3f(.94, .92, .87)) * (1. + f * .03 * tex); }
+    case 18: { return ramp(v, vec3f(.030, .030, .032), vec3f(.30, .298, .295), vec3f(.66, .655, .645), vec3f(.965, .96, .945)) * (1. + (fbm(q * 260.) - .5) * .02 * tex); }
+    case 19: { return ramp(v, vec3f(.12, .12, .122), vec3f(.35, .35, .348), vec3f(.66, .658, .65), vec3f(.945, .94, .925)) * (1. + fibre(q) * .035 * tex); }
+    case 20: { return ramp(v, vec3f(.075, .055, .045), vec3f(.335, .29, .255), vec3f(.68, .635, .58), vec3f(.96, .935, .88)) * (1. + fibre(q) * .02 * tex); }
+    case 21: { return ramp(v, vec3f(.030, .036, .050), vec3f(.275, .295, .325), vec3f(.64, .655, .675), vec3f(.955, .96, .96)); }
+    case 22: { let g = (fbm(q * 420.) - .5) * tex; let k = smoothstep(.46, .16, v + g * .30); let hi = ramp(v, vec3f(.36, .24, .19), vec3f(.60, .44, .36), vec3f(.83, .69, .59), vec3f(.975, .925, .855)); return mix(hi, vec3f(.055, .045, .042), k); }
+    case 23: { let t = to_srgb(c); return mix(vec3f(.028, .026, .030), vec3f(.975, .970, .955), t); }
+    case 24: { let t = to_srgb(c); let p = turn(q, .785) * 230.; let px = U.p[0].z / max(U.p[9].x, U.p[9].y) * 230.; return mix(vec3f(.045), vec3f(.965, .958, .94), t) * (1. + .07 * tex * smoothstep(1., .35, px) * sin(p.x * 3.14159) * sin(p.y * 3.14159)); }
+    case 25: { let t = to_srgb(c); let sh = .5 + .5 * sin(q.x * 5. + q.y * 7. + 3. * vn(q * 3.)); return mix(vec3f(.02, .022, .03), vec3f(.93, .945, .96), t) + .09 * tex * smoothstep(.45, 1., v) * (sh - .4) * vec3f(.8, .95, 1.1); }
+    case 26: { var t = to_srgb(c); let y = dot(t, LW); t = clamp(mix(vec3f(y), t, 1.22), vec3f(0.), vec3f(1.)); t = mix(t, t * t * (3. - 2. * t), .55); return t * vec3f(.98, .98, .985) + .008; }
+    case 27: { var t = to_srgb(c); t = mix(t, smoothstep(vec3f(0.), vec3f(1.), t), .25); return vec3f(.065, .045, .035) + t * vec3f(.90, .905, .88); }
+    case 28: { let t = to_srgb(c); return vec3f(.02) + t * vec3f(.965, .97, .975); }
+    case 29: { let f = fibre(q); let t = to_srgb(c); return (vec3f(.105, .10, .098) + t * vec3f(.845, .835, .81)) * (1. + f * .09 * tex); }
+    case 30, 31: { // печатная точка: голубая, пурпурная, жёлтая и чёрная краска под разными углами
+      let t = to_srgb(c); let news = id == 31; let n = select(330., 150., news); let k = 1. - max(t.r, max(t.g, t.b)); let blk = pow(k, 1.6); let cmy = clamp((1. - t - blk) / max(1. - blk, .05), vec3f(0.), vec3f(1.)) * select(1., .85, news); let paper = select(vec3f(.955, .95, .93), vec3f(.80, .775, .71), news); var o = paper * (1. + fibre(q) * .05 * tex);
+      o *= mix(vec3f(1.), vec3f(.05, .60, .84), dot_of(q, cmy.x, .262, n)); o *= mix(vec3f(1.), vec3f(.86, .13, .46), dot_of(q + .4 / n, cmy.y, 1.309, n)); o *= mix(vec3f(1.), vec3f(.99, .88, .10), dot_of(q + .7 / n, cmy.z, 0., n)); return o * mix(vec3f(1.), select(vec3f(.12), vec3f(.24, .23, .23), news), dot_of(q + .2 / n, blk, .785, n));
+    }
+    case 32: { // ризограф
+      let t = to_srgb(c); let g = (fbm(q * 300.) - .5) * .5 * tex; let a = dot_of(q, clamp(1. - t.r + g * .3, 0., 1.), .5, 190.); let b = dot_of(q + vec2f(.003, .002), clamp(1. - (t.g * .6 + t.b * .4) + g * .3, 0., 1.) * .85, 1.1, 190.); return vec3f(.945, .93, .885) * mix(vec3f(1.), vec3f(.13, .33, .62), a) * mix(vec3f(1.), vec3f(.98, .43, .37), b) * (1. + fibre(q) * .05 * tex);
+    }
+    case 33: { // кинескоп: строки и тройки полосок
+      let t = to_srgb(c); let n = 300.; let px = U.p[0].z / max(U.p[9].x, U.p[9].y) * n; let show = smoothstep(.8, .2, px); let ln = mix(1., .62 + .55 * pow(.5 + .5 * cos(6.2831853 * q.y * n), 1.3), show); let x = fract(q.x * n * 1.1) * 3.; let m = mix(vec3f(1.), .55 + 1.25 * vec3f(smoothstep(1., .5, abs(x - .5)), smoothstep(1., .5, abs(x - 1.5)), smoothstep(1., .5, abs(x - 2.5))), show * .8); let d = (q - s * .5) / max(s.x, s.y); let bow = 1. - 1.1 * dot(d, d); return (t * vec3f(.95, 1.02, 1.08) + .03) * ln * m * bow;
+    }
+    case 34: { let t = to_srgb(c); let n = 420.; let px = U.p[0].z / max(U.p[9].x, U.p[9].y) * n; let show = smoothstep(.6, .12, px); let f = fract(q * n); let x = f.x * 3.; let m = vec3f(step(x, .86), step(1., x) * step(x, 1.86), step(2., x) * step(x, 2.86)) * 2.6 * step(f.y, .88); return (t + .012) * mix(vec3f(1.), m, show); }
+    case 35: { let t = c * vec3f(1.06, 1., .84); let d = (q - s * .5) / max(s.x, s.y); let fall = 1. - 1.5 * dot(d, d); return to_srgb(t * fall * .88 + vec3f(.012, .011, .010)) * (1. + .03 * tex * sin(q.y * 900.) * sin(q.x * 900.) + .05 * tex * (fbm(q * 5.) - .5)); }
+    case 36: { let bw_ = U.p[4].x < .5; let t = 1. - to_srgb(c); let col = vec3f(.965, .66, .42) * (.14 + .86 * t); return select(col, vec3f(.90, .905, .92) * (.06 + .94 * t), bw_); }
+    case 37: { let t = to_srgb(c); return vec3f(.085, .078, .070) + t * vec3f(.83, .835, .80) + specks(q, 210., .05 * age) * .30 - specks(q + 7., 260., .03 * age) * .2; }
+    case 38: { let t = to_srgb(c); let d = (q - s * .5) / max(s.x, s.y); return t * (1.03 - .28 * dot(d, d)) * vec3f(1., 1.005, 1.02) + .015; }
     default: { return vec3f(v); }
   }
 }

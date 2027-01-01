@@ -83,7 +83,33 @@ pub fn look(img: &RgbaImage) -> Depth {
     let big = man.as_ref().map_or(0., |m| ((m.iter().sum::<f32>() / m.len() as f32 - 0.03) / 0.05).clamp(0., 1.)); let scene = scene(&z, w, h).max(0.4 * big); Depth { w, h, z, rgb, man, fine, scene }
 }
 
+/// Небо: от верхнего края вниз, пока не встретится крутой перепад или что-то ближе. Из всех порогов берётся тот, при котором небо и земля внутри себя ровнее всего
+/// (мысль: Y. Shen, Q. Wang, «Sky Region Detection in a Single Image», 2013; реализация своя)
+fn sky(d: &Depth) -> Option<Vec<f32>> {
+    let (w, h) = (d.w, d.h); let n = w * h; let soft: Vec<Vec<f32>> = d.rgb.iter().map(|c| mean(c, w, h, 1)).collect(); let y: Vec<f32> = (0..n).map(|i| 0.3 * soft[0][i] + 0.59 * soft[1][i] + 0.11 * soft[2][i]).collect();
+    let steep: Vec<f32> = (0..n).map(|i| { let (x, r) = (i % w, i / w); if x == 0 || r == 0 || x + 1 == w || r + 1 == h { return 0.; } (y[i + 1] - y[i - 1]).hypot(y[i + w] - y[i - w]) }).collect();
+    let mut best: Option<(f32, Vec<usize>)> = None;
+    for t in 0..14 {
+        let t = 0.03 * 1.17f32.powi(t); let edge: Vec<usize> = (0..w).map(|x| (0..h).find(|r| steep[r * w + x] > t || d.z[r * w + x] > 0.3).unwrap_or(h)).collect(); let area = edge.iter().sum::<usize>(); if area * 40 < n || area * 20 > n * 19 { continue; }
+        let mut s = [[0f64; 7]; 2]; for x in 0..w { for r in (0..h).step_by(3) { let i = r * w + x; let k = &mut s[(r >= edge[x]) as usize]; k[6] += 1.; for c in 0..3 { let v = soft[c][i] as f64; k[c] += v; k[c + 3] += v * v; } } }
+        let var = |k: &[f64; 7]| (0..3).map(|c| k[c + 3] / k[6].max(1.) - (k[c] / k[6].max(1.)).powi(2)).sum::<f64>(); let score = 1. / (2. * var(&s[0]) + var(&s[1]) + 1e-4) as f32; if best.as_ref().is_none_or(|b| score > b.0) { best = Some((score, edge)); }
+    }
+    let (_, edge) = best?; let on = |i: usize| i / w < edge[i % w]; let avg = |v: &[f32], q: bool| { let (mut s, mut c) = (0f64, 0f64); for i in (0..n).filter(|i| on(*i) == q) { s += v[i] as f64; c += 1.; } (s / c.max(1.)) as f32 };
+    // небо далеко (закатное хотя бы очень далеко), светлее земли и без мелкой пестроты; иначе это стена или лес
+    if avg(&d.z, true) > 0.16 || (avg(&y, true) < avg(&y, false) + 0.06 && avg(&d.z, true) > 0.012) || avg(&steep, true) > 0.05 { return None; }
+    // просветы между ветками и куски за столбами: тот же цвет рядом с найденным небом и та же даль
+    let mut hard: Vec<f32> = (0..n).map(|i| if on(i) { 1. } else { 0. }).collect(); let r = (w.max(h) / 50).max(3); let mut far: Vec<f32> = (0..n).filter(|i| on(*i)).step_by(7).map(|i| d.z[i]).collect(); far.sort_by(f32::total_cmp); let far = far.get(far.len() * 95 / 100).map_or(0.1, |z| z + 0.03).min(0.3); let mut count = 0;
+    for _ in 0..40 { let m = mean(&hard, w, h, r); let c: Vec<Vec<f32>> = soft.iter().map(|c| mean(&c.iter().zip(&hard).map(|(c, a)| c * a).collect::<Vec<_>>(), w, h, r)).collect(); for i in 0..n { if hard[i] == 0. && m[i] > if d.z[i] < far { 0.12 } else { 0.06 } && steep[i] < 0.12 && (0..3).map(|k| (d.rgb[k][i] - c[k][i] / m[i]).powi(2)).sum::<f32>() < if d.z[i] < 0.012 { 0.05 } else if d.z[i] < far { 0.012 } else if d.z[i] < 0.75 && (d.rgb[2][i] > d.rgb[0][i] + 0.12 || y[i] > 0.8) { 0.004 } else { 0. } { hard[i] = 1.; } } let now = hard.iter().filter(|a| **a > 0.).count(); if now - count < n / 5000 { break; } count = now; }
+    // дырки в облаках закрываются, а ветки темнее неба и остаются
+    for _ in 0..12 { let m = mean(&hard, w, h, r); let l = mean(&y.iter().zip(&hard).map(|(c, a)| c * a).collect::<Vec<_>>(), w, h, r); let mut n = 0; for i in 0..hard.len() { if hard[i] == 0. && m[i] > 0.45 && d.z[i] < far && y[i] > 0.8 * l[i] / m[i] { hard[i] = 1.; n += 1; } } if n < 20 { break; } }
+    if let Some(m) = &d.man { hard.iter_mut().zip(m).for_each(|(a, m)| *a *= 1. - m); }
+    Some(guide(&hard, &d.rgb, w, h, (w.max(h) / 150).max(2), 4e-4).into_iter().zip(mean(&hard, w, h, (w.max(h) / 150).max(2))).map(|(a, m)| if m < 0.01 { 0. } else { ((a - 0.12) / 0.76).clamp(0., 1.) }).collect())
+}
+
 impl Depth {
+    pub fn sky(&self) -> Option<Vec<f32>> { sky(self) }
+    /// Какая доля снимка дальше каждой из двадцати глубин
+    pub fn ranks(&self) -> [f32; 20] { let mut n = [0f32; 20]; let mut all = 0.; for z in self.z.iter().step_by(1 + self.z.len() / 40_000) { all += 1.; for (i, n) in n.iter_mut().enumerate() { if *z < i as f32 / 19. { *n += 1.; } } } n.map(|v| v / f32::max(all, 1.)) }
     /// Та же глубина для уменьшенного снимка, который обрезан до размера `a` на `b`; `top`: какая доля лишнего срезана сверху
     pub fn cover(&self, a: usize, b: usize, top: f32) -> Depth {
         let k = (a as f32 / self.w as f32).max(b as f32 / self.h as f32); let (dx, dy) = ((self.w as f32 * k - a as f32) / 2., (self.h as f32 * k - b as f32) * top);
@@ -139,6 +165,10 @@ impl Depth {
         let mark = |v: &[Vec<usize>]| { let mut a = vec![0f32; w * h]; for p in v.iter().flatten() { a[*p] = 1.; } mean(&a, w, h, (w.max(h) / 60).max(2)) }; let (yes, no) = (mark(&these), mark(&other));
         Some(m.iter().zip(yes.iter().zip(no)).map(|(m, (y, n))| if *y > n { *m } else { 0. }).collect())
     }
+    /// Доля человека в каждой точке, с волосами: размер и числа
+    pub fn hair(&self) -> Option<(u32, u32, &[f32])> { self.fine.as_ref().map(|f| (f.img.width(), f.img.height(), f.a.as_slice())) }
+    /// Есть ли на снимке люди
+    pub fn anyone(&self) -> bool { self.man.is_some() && !self.crowd().is_empty() }
     pub fn at(&self, x: f32, y: f32) -> f32 { let (x, y) = ((x.clamp(0., 1.) * (self.w - 1) as f32) as usize, (y.clamp(0., 1.) * (self.h - 1) as f32) as usize); self.z[y * self.w + x] }
     /// Куда навести, если не просили: на человека, а без людей на самое близкое из того, что в середине кадра
     pub fn subject(&self) -> [f32; 3] {

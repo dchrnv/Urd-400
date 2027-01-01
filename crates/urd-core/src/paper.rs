@@ -9,7 +9,7 @@ pub struct Paper {
 }
 const fn p(id: &'static str, name: &'static str, note: &'static str, blind: bool, fine: f32) -> Paper { Paper { id, name, note, blind, fine } }
 
-pub static PAPERS: [Paper; 13] = [
+pub static PAPERS: [Paper; 39] = [
     p("none", "Без отпечатка", "снимок без бумаги и материала", false, 1.),
     p("matte", "Матовая", "мягче чёрный, видна бумага", false, 1.),
     p("cyan", "Цианотипия", "1842: берлинская лазурь, печать на солнце", false, 1.),
@@ -23,6 +23,14 @@ pub static PAPERS: [Paper; 13] = [
     p("gum", "Гуммиарабик", "около 1900: почти живопись, видны мазки", false, 1.),
     p("oro", "Оротон", "1910-е: стекло, а за ним золото", false, 0.7),
     p("three", "Прокудин-Горский", "1900-е: три пластинки подряд через цветные стёкла", false, 0.7),
+    // ---- черновики: вид набран на глаз
+    p("carbon", "Угольная", "1864: пигмент в желатине, бархатный чёрный и рельеф", false, 1.), p("salt", "Солёная", "1839: бледная, рыжая, утонула в бумаге", true, 0.8), p("vandyke", "Ван-Дейк", "1889: густой коричневый, мазки кисти", false, 1.), p("bromoil", "Бромойль", "1907: краска, вбитая кистью", false, 1.), p("gravure", "Фотогравюра", "1879: краска из вытравленной меди", false, 1.),
+    p("baryta", "Баритовая", "глянец сушки, глубокое серебро", false, 1.), p("flat", "Матовая чёрно-белая", "без блика, чёрный мягче", false, 1.), p("warm", "Тёплая", "хлорбромистая: шоколад в тенях", false, 1.), p("cold", "Холодная", "синеватый чёрный", false, 1.), p("lith", "Лит-печать", "розовые света, рваная чёрная тень", false, 1.),
+    p("gloss", "Глянцевая", "обычная цветная карточка", false, 1.), p("silk", "Шёлк", "частая насечка, как в альбомах", false, 1.), p("metal", "Металлик", "перламутр в светах", false, 1.),
+    p("ciba", "Прямая со слайда", "жёсткий глянец, краски не выцветают", false, 1.), p("reverse", "Обращаемая", "помягче, тени теплеют", false, 1.),
+    p("inkjet", "Струйная", "ровно и чисто", false, 1.), p("cotton", "Хлопок", "струйная на толстой бумаге", false, 1.), p("offset", "Офсет", "четыре краски точками", false, 1.), p("news", "Газета", "серый лист, крупная точка", false, 1.), p("riso", "Ризограф", "две краски мимо друг друга", false, 1.),
+    p("crt", "Кинескоп", "строки и светящиеся полоски", false, 1.), p("lcd", "Плоский экран", "клетки пикселей", false, 1.), p("projector", "Проектор", "луч на простыне, тёмные края", false, 1.),
+    p("negative", "Негатив", "как он выглядит на просвет", false, 1.), p("scan", "Скан", "плоско, с пылью и тёплой подложкой", false, 1.), p("lightbox", "Световой стол", "слайд, лежащий на матовом стекле", false, 1.),
 ];
 pub(crate) const THREE: usize = 12;
 /// Наклонить можно только зеркало
@@ -32,6 +40,9 @@ pub(crate) const BLUE: [f32; 3] = [0.04, 0.30, 0.66];
 
 impl Paper {
     pub fn textured(&self) -> bool { !matches!(self.id, "none" | "three") }
-    pub fn ages(&self) -> bool { !matches!(self.id, "none" | "matte" | "platinum" | "gum") }
-    pub fn edged(&self) -> bool { matches!(self.id, "cyan" | "ambro" | "tin" | "plate" | "platinum" | "gum") }
+    pub fn ages(&self) -> bool { !matches!(self.id, "none" | "matte" | "platinum" | "gum") && (self.old() || matches!(self.id, "salt" | "scan")) }
+    pub fn edged(&self) -> bool { matches!(self.id, "cyan" | "ambro" | "tin" | "plate" | "platinum" | "gum" | "vandyke" | "bromoil") }
+    fn old(&self) -> bool { PAPERS[..13].iter().any(|p| p.id == self.id) }
+    /// Есть ли у отпечатка лист, который бывает тёплым или шершавым
+    pub fn sheet(&self) -> bool { !matches!(self.id, "none" | "three" | "daguerre" | "ambro" | "tin" | "plate" | "oro" | "crt" | "lcd" | "projector" | "negative" | "scan" | "lightbox") }
 }

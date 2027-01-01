@@ -1,5 +1,5 @@
 //! Дерево изменений одного снимка. Вернулся назад и пошёл иначе: прежняя ветка остаётся.
-use urd_core::fx::{BLENDS, DIALS, Dial, FORMS, LEAK_FORM, SECTIONS, SEED, Show}; use urd_core::{mat, FILMS, LENSES, Light, PAPERS, Recipe};
+use urd_core::fx::{BLENDS, DIALS, LAMP, LAMP_X, LAYERS, Dial, FORMS, LEAK_FORM, SECTIONS, SEED, Show}; use urd_core::{look, lab, mat, FILMS, LENSES, Light, PAPERS, Recipe};
 
 #[derive(Clone)]
 pub struct Node { pub recipe: Recipe, pub name: String, kind: &'static str, up: Option<usize>, down: Vec<usize>,
@@ -22,7 +22,7 @@ impl History {
     /// Записывает то, что стало. Возвращает, появилось ли новое
     pub fn note(&mut self, r: &Recipe, time: f64) -> bool {
         let here = &self.nodes[self.now]; if here.recipe == *r { return false; }
-        if here.down.is_empty() && let Some(up) = here.up && time - here.time < if here.kind == "note" { TYPING } else { QUICK } && let (kind, name) = tell(&self.nodes[up].recipe, r) && kind == here.kind {
+        if here.down.is_empty() && here.kind != "wipe" && let Some(up) = here.up && time - here.time < if here.kind == "note" { TYPING } else { QUICK } && let (kind, name) = tell(&self.nodes[up].recipe, r) && kind == here.kind {
             if self.nodes[up].recipe != *r { let n = &mut self.nodes[self.now]; n.recipe = *r; n.name = name; n.time = time; return true; }
         }
         if let Some(i) = self.nodes[self.now].down.iter().copied().find(|i| self.nodes[*i].recipe == *r) { self.go(i); return true; }
@@ -56,9 +56,13 @@ impl History {
 
 pub fn signed(v: f32, m: f32, d: usize) -> String { if v == 0. { "0".into() } else { format!("{:+.*}", d, v * m).replace('.', ",").replace('-', "−") } }
 pub fn part(v: f32) -> String { format!("{:.0} %", v * 100.) }
-pub fn stop(l: usize, open: f32) -> String { let s = LENSES[l].stop(open); format!("f/{}", if s < 9.95 { format!("{s:.1}").replace('.', ",") } else { format!("{s:.0}") }) }
 pub fn deep(v: f32) -> &'static str { if v < 0.25 { "пейзаж" } else if v > 0.75 { "портрет" } else { "между" } }
+pub fn stop(l: usize, open: f32) -> String { let s = LENSES[l].iris.stop(open); format!("f/{}", if s < 9.95 { format!("{s:.1}").replace('.', ",") } else { format!("{s:.0}") }) }
 pub fn size(v: f32) -> String { if v == 1. { "настоящий".into() } else if v < 9.95 { format!("×{v:.1}").replace('.', ",") } else { format!("×{v:.0}") } }
+
+pub fn years(v: f32) -> String { let n = v.round() as i32; if n == 0 { "свежая".into() } else { format!("{n} {}", if (11..15).contains(&(n % 100)) { "лет" } else { match n % 10 { 1 => "год", 2..=4 => "года", _ => "лет" } }) } }
+pub fn push(v: f32) -> String { if v == 0. { "Без пуша".into() } else if v > 0. { format!("Пуш {}", signed(v, 1., 1)) } else { format!("Пул {}", signed(v, 1., 1)) } }
+pub fn degrees(v: f32) -> String { format!("{:.0}°", 21. + 17. * v) }
 
 /// Число на ручке
 pub fn value(d: &Dial, i: usize, v: f32) -> String { match d.show { Show::Signed => signed(v, 100., 0), Show::Part => part(v), Show::Degree => format!("{v:.0}°"), Show::Raw => format!("{v:.1}").replace('.', ","), Show::Choice => (if i == LEAK_FORM { FORMS.get(v as usize) } else { BLENDS.get(v as usize) }).map_or(String::new(), |s| s.to_lowercase()) } }
@@ -69,16 +73,27 @@ const LIGHT: [Part; 9] = [("warm", "Тепло", |l| l.warm), ("tint", "Отте
 /// Что изменилось, словами
 fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
     let light = |r: &Recipe| r.ev == 0. && r.cmy == [0.; 3] && r.light == Light::default() && r.fx == Default::default();
-    if a.mat != b.mat && a.paper == b.paper { let (m, n) = (&a.mat, &b.mat); if m.kind != n.kind { return ("mat", if n.kind == 0 { "Без рамки".into() } else { format!("Рамка: {}", mat::KINDS[n.kind as usize].name.to_lowercase()) }); } if m.notes != n.notes { return ("note", "Подпись".into()); } if m.date != n.date { return ("date", if n.date == 0 { "Без даты".into() } else { "Дата на снимке".into() }); } if m.form != n.form { return ("form", format!("Лист {}", mat::FORMS[n.form as usize].0.to_lowercase())); } return ("mat tint", if m.tint != n.tint { "Цвет рамки".into() } else { "Рамка".into() }); }
+    if a.wipes != b.wipes { let (m, n) = (a.wipes.list().len(), b.wipes.list().len()); return ("wipe", if n > m { "Убрано лишнее" } else if n < m { "Вернули убранное" } else { "Другая заплатка" }.into()); }
+    if let Some(s) = lab::SETS.iter().find(|s| lab::wear(a, &s.recipe()) == *b) && *a != *b && (a.film != b.film || a.paper != b.paper) { return ("set", format!("Набор: {}", s.name)); }
+    if a.mat != b.mat && a.paper == b.paper { let (m, n) = (&a.mat, &b.mat); if m.kind != n.kind { return ("mat", if n.kind == 0 { "Без рамки".into() } else { format!("Рамка: {}", mat::KINDS[n.kind as usize].name.to_lowercase()) }); } if m.notes != n.notes { return ("note", "Подпись".into()); } if m.date != n.date { return ("date", if n.date == 0 { "Без даты".into() } else { "Дата на снимке".into() }); } if m.form != n.form { return ("form", format!("Лист {}", mat::FORMS[n.form as usize].0.to_lowercase())); } if m.extra != n.extra { let i = (m.extra ^ n.extra).trailing_zeros() as usize; return ("extra", format!("{}{}", lab::EXTRAS[i.min(3)].0, if n.extra >> i & 1 == 1 { "" } else { ": убрано" })); } return ("mat tint", if m.tint != n.tint { "Цвет рамки".into() } else { "Рамка".into() }); }
     if a.paper != b.paper { return ("paper", PAPERS[b.paper].name.into()); }
     if a.film != b.film { return ("film", FILMS[b.film].name.into()); }
-    if a.lens != b.lens { return ("lens", b.lens.map_or("Без объектива".into(), |l| LENSES[l].name.into())); }
+    if a.lens != b.lens { return ("lens", b.lens.map_or("Без стекла".into(), |l| LENSES[l].name.into())); }
+    if a.lab != b.lab {
+        let (m, n) = (&a.lab, &b.lab); for g in 0..3 { if m.filter[g] != n.filter[g] { return ("filter", if n.filter[g] == 0 { format!("{}: убрано", lab::FILTER_GROUPS[g]) } else { format!("Фильтр: {}", lab::FILTERS[n.filter[g] as usize].name.to_lowercase()) }); } }
+        for (k, t, v, i, j) in [("format", "Формат", &lab::FORMATS[..], m.format, n.format), ("bath", "Проявка", &lab::BATHS, m.bath, n.bath), ("trick", "Приём", &lab::TRICKS, m.trick, n.trick), ("shade", "Тон бумаги", &lab::SHADES, m.shade, n.shade), ("weave", "Рельеф бумаги", &lab::WEAVES, m.weave, n.weave)] { if i != j { return (k, format!("{t}: {}", v[j as usize].name.to_lowercase())); } }
+        if m.look != n.look || m.vibe != n.vibe { return ("look", if n.look == 0 { "Без лука".into() } else { format!("Лук: {}", look::LOOKS[n.look as usize].name) }); } if m.look_power != n.look_power { return ("look-power", format!("Сила лука {}", part(n.look_power))); } if m.mood != n.mood { return ("look-mood", format!("Настроение {}", signed(n.mood, 100., 0))); }
+        if m.card != n.card { return ("card", format!("Карточка: {}", lab::CARDS[n.card as usize].name)); } if m.rim != n.rim { return ("rim", format!("Поля: {}", lab::RIMS[n.rim as usize].name.to_lowercase())); } if m.seed != n.seed { return ("seed", "Другая карточка".into()); }
+        if let Some(i) = (0..n.flaw.len()).find(|i| m.flaw[*i] != n.flaw[*i]) { if n.flaw == [0.; 11] { return ("flaw", "Без дефектов".into()); } let f = lab::FLAWS[i + 1].name; return (lab::FLAWS[i + 1].id, if n.flaw[i] == 0. { format!("{f}: убрано") } else { format!("{f} {}", part(n.flaw[i])) }); }
+        if m.ev != n.ev { return ("film-ev", format!("Плёнка: экспозиция {}", signed(n.ev, 1., 1))); } if m.push != n.push { return ("push", push(n.push)); } if m.stale != n.stale { return ("stale", format!("Просрочка: {}", years(n.stale))); } if m.halo != n.halo { return ("halo", format!("Ореол {}", part(n.halo))); } if m.warmth != n.warmth { return ("warmth", format!("Температура {}", degrees(n.warmth))); } if m.dose != n.dose { return ("dose", format!("Сила приёма {}", part(n.dose))); } if m.star != n.star { let c = |l: &lab::Lab| l.star.iter().filter(|s| s[2] > 0.).count(); return ("star", if c(n) > c(m) { "Здесь огонь" } else if n.own_stars() { "Здесь не огонь" } else { "Огни как нашлись" }.into()); } return ("power", "Фильтр: сила и место".into());
+    }
     if !light(a) && light(b) { return ("light", "Свет без правки".into()); }
     if a.ev != b.ev { return ("ev", format!("Экспозиция {}", signed(b.ev, 1., 1))); }
     for (i, (k, n)) in [("c", "Голубой"), ("m", "Пурпурный"), ("y", "Жёлтый")].into_iter().enumerate() { if a.cmy[i] != b.cmy[i] { return (k, format!("{n} {}", signed(b.cmy[i], 100., 0))); } }
     for (k, n, f) in LIGHT { let v = f(&b.light); if f(&a.light) != v { return (k, format!("{n} {}", signed(v, 100., 0))); } }
     if let Some(i) = (0..DIALS.len()).find(|i| a.fx[*i] != b.fx[*i]) {
         let d = &DIALS[i]; if let Some(s) = SECTIONS.iter().find(|s| i >= s.2 && i < s.3 && a.fx.touched(s.2, s.3) && !b.fx.touched(s.2, s.3)) { return ("clear", format!("{}: сброс", s.1)); }
+        if (LAMP_X..LAMP_X + 2).any(|i| a.fx[i] != b.fx[i]) && a.fx[LAMP] == b.fx[LAMP] { return ("lamp-at", "Лампа на новом месте".into()); } if (LAYERS..DIALS.len()).filter(|i| a.fx[*i] != b.fx[*i]).count() > 3 { return ("mood", "Готовый свет".into()); }
         if i == SEED { return ("seed", "Другой узор".into()); } let v = value(d, i, b.fx[i]); return (d.id, if d.group.is_empty() { format!("{} {v}", d.name) } else { format!("{}: {} {v}", d.group, d.name.to_lowercase()) });
     }
     if a.mute != b.mute { let i = (a.mute ^ b.mute).trailing_zeros(); let n = SECTIONS.iter().find(|s| s.0 == i).map_or(["Свет", "Цвет", "Цветные стёкла"][i.min(2) as usize], |s| s.1); return ("mute", format!("{n}: {}", if b.mute >> i & 1 == 1 { "погашено" } else { "включено" })); }
@@ -88,7 +103,7 @@ fn tell(a: &Recipe, b: &Recipe) -> (&'static str, String) {
     if a.deep != b.deep { return ("deep", format!("Глубина: {}", deep(b.deep))); }
     if a.focus != b.focus { return ("focus", "Наводка".into()); }
     if a.grain != b.grain || a.grain_size != b.grain_size { let w = if FILMS[b.film].is_mesh() { "Узор" } else { "Зерно" }; return ("size", if b.grain { format!("{w} {}", size(b.grain_size)) } else { format!("{w}: без него") }); }
-    for (k, n, x, y) in [("mesh", "Проступает", a.mesh, b.mesh), ("tex", "Фактура", a.tex, b.tex), ("age", "Возраст", a.age, b.age), ("edge", "Край", a.edge, b.edge), ("tilt", "Наклон", a.tilt, b.tilt)] { if x != y { return (k, format!("{n} {}", part(y))); } }
+    for (k, n, x, y) in [("mesh", "Лампа", a.mesh, b.mesh), ("tex", "Фактура", a.tex, b.tex), ("age", "Возраст", a.age, b.age), ("edge", "Край", a.edge, b.edge), ("tilt", "Наклон", a.tilt, b.tilt)] { if x != y { return (k, format!("{n} {}", part(y))); } }
     ("", "Правка".into())
 }
 
